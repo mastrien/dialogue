@@ -26,8 +26,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSettings,
 }) => {
   const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<"all" | "direct" | "group">("all");
 
   const filtered = conversations.filter((item) => {
+    if (filter !== "all" && item.conversation.kind !== filter) {
+      return false;
+    }
     const title =
       item.conversation.kind === "direct"
         ? item.character?.name ?? ""
@@ -35,9 +39,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return title.toLowerCase().includes(query.toLowerCase());
   });
 
-  const formatTime = (ms?: number) => {
+  const formatSmartListDate = (ms?: number) => {
     if (!ms) return "";
-    return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const dt = new Date(ms);
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const startOfYesterday = new Date(startOfToday);
+    startOfYesterday.setDate(startOfToday.getDate() - 1);
+    const startOfMsg = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
+
+    if (startOfMsg.getTime() === startOfToday.getTime()) {
+      return dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    }
+    if (startOfMsg.getTime() === startOfYesterday.getTime()) {
+      return t(lang, "yesterday");
+    }
+    return dt.toLocaleDateString(lang === "pt" ? "pt-BR" : "en-US", {
+      day: "2-digit",
+      month: "2-digit",
+      ...(dt.getFullYear() !== now.getFullYear() ? { year: "2-digit" } : {}),
+    });
   };
 
   return (
@@ -74,7 +95,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      <div className="p-3">
+      <div className="px-3 pt-3 pb-2 space-y-2">
         <div className="relative">
           <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
           <input
@@ -84,6 +105,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
             placeholder={t(lang, "searchPlaceholder")}
             className="w-full pl-9 pr-3 py-2 text-sm rounded-xl bg-zinc-200/70 dark:bg-zinc-900 border border-transparent focus:border-indigo-500/50 focus:outline-none text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-500 transition-colors"
           />
+        </div>
+        <div className="flex items-center gap-1.5">
+          {(
+            [
+              ["all", t(lang, "filterAll")],
+              ["direct", t(lang, "filterDirect")],
+              ["group", t(lang, "filterGroups")],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setFilter(key)}
+              className={cn(
+                "px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer",
+                filter === key
+                  ? "bg-indigo-600 text-white"
+                  : "bg-zinc-200/70 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200"
+              )}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -130,13 +174,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {title}
                     </span>
                     <span className="text-[11px] text-zinc-500 shrink-0">
-                      {formatTime(item.last_message?.created_at)}
+                      {formatSmartListDate(item.last_message?.created_at)}
                     </span>
                   </div>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
-                    {item.last_message
-                      ? item.last_message.content
-                      : t(lang, "noMessagesYet")}
+                    {(() => {
+                      const last = item.last_message;
+                      if (!last) return t(lang, "noMessagesYet");
+                      const prefix =
+                        last.author_kind === "user"
+                          ? t(lang, "you")
+                          : last.author_name_snapshot || item.character?.name || "";
+                      return prefix ? `${prefix}: ${last.content}` : last.content;
+                    })()}
                   </p>
                 </div>
               </motion.button>

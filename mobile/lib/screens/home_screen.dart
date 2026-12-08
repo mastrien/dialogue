@@ -29,6 +29,7 @@ class _HomeScreenState extends State<HomeScreen> {
   List<Character> _characters = [];
   List<ConversationSummary> _conversations = [];
   String _search = '';
+  String _filter = 'all';
   Timer? _syncTimer;
 
   @override
@@ -93,18 +94,38 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  String _formatTime(int? ms) {
+  String _formatSmartListDate(int? ms, String lang) {
     if (ms == null) return '';
     final dt = DateTime.fromMillisecondsSinceEpoch(ms);
-    final h = dt.hour.toString().padLeft(2, '0');
-    final m = dt.minute.toString().padLeft(2, '0');
-    return '$h:$m';
+    final now = DateTime.now();
+    final startOfToday = DateTime(now.year, now.month, now.day);
+    final startOfYesterday = startOfToday.subtract(const Duration(days: 1));
+    final startOfMsg = DateTime(dt.year, dt.month, dt.day);
+
+    if (startOfMsg == startOfToday) {
+      final h = dt.hour.toString().padLeft(2, '0');
+      final m = dt.minute.toString().padLeft(2, '0');
+      return '$h:$m';
+    }
+    if (startOfMsg == startOfYesterday) {
+      return tr(lang, 'yesterday');
+    }
+    final d = dt.day.toString().padLeft(2, '0');
+    final mo = dt.month.toString().padLeft(2, '0');
+    if (dt.year == now.year) {
+      return lang == 'pt' ? '$d/$mo' : '$mo/$d';
+    }
+    final yy = (dt.year % 100).toString().padLeft(2, '0');
+    return lang == 'pt' ? '$d/$mo/$yy' : '$mo/$d/$yy';
   }
 
   @override
   Widget build(BuildContext context) {
     final lang = widget.settings.language;
     final filtered = _conversations.where((c) {
+      if (_filter != 'all' && c.conversation.kind != _filter) {
+        return false;
+      }
       final title = c.conversation.kind == 'direct'
           ? (c.character?.name ?? '')
           : c.conversation.name;
@@ -165,7 +186,7 @@ class _HomeScreenState extends State<HomeScreen> {
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
             child: TextField(
               onChanged: (v) => setState(() => _search = v),
               decoration: InputDecoration(
@@ -178,6 +199,26 @@ class _HomeScreenState extends State<HomeScreen> {
                   borderSide: BorderSide.none,
                 ),
               ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Row(
+              children: [
+                for (final entry in [
+                  ('all', tr(lang, 'filterAll')),
+                  ('direct', tr(lang, 'filterDirect')),
+                  ('group', tr(lang, 'filterGroups')),
+                ]) ...[
+                  ChoiceChip(
+                    label: Text(entry.$2),
+                    selected: _filter == entry.$1,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => setState(() => _filter = entry.$1),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+              ],
             ),
           ),
           Expanded(
@@ -223,13 +264,23 @@ class _HomeScreenState extends State<HomeScreen> {
                               style:
                                   const TextStyle(fontWeight: FontWeight.w600)),
                           subtitle: Text(
-                            item.lastMessage?.content ??
-                                tr(lang, 'noMessagesYet'),
+                            () {
+                              final last = item.lastMessage;
+                              if (last == null) return tr(lang, 'noMessagesYet');
+                              final prefix = last.authorKind == 'user'
+                                  ? tr(lang, 'you')
+                                  : (last.authorNameSnapshot.isNotEmpty
+                                      ? last.authorNameSnapshot
+                                      : (item.character?.name ?? ''));
+                              return prefix.isNotEmpty
+                                  ? '$prefix: ${last.content}'
+                                  : last.content;
+                            }(),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
                           trailing: Text(
-                            _formatTime(item.lastMessage?.createdAt),
+                            _formatSmartListDate(item.lastMessage?.createdAt, lang),
                             style: Theme.of(context)
                                 .textTheme
                                 .bodySmall

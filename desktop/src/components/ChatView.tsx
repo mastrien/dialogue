@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  ArrowDown,
   Check,
+  Copy,
   Pencil,
   Reply,
   Send,
@@ -53,7 +55,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
   );
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editingMsg, setEditingMsg] = useState<Message | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const msgRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const bottomRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const needsInstantScrollRef = useRef(true);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setAuthorKind("user");
@@ -61,11 +82,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setReplyTo(null);
     setEditingMsg(null);
     setText("");
+    setHighlightedMsgId(null);
+    setShowScrollBottom(false);
+    needsInstantScrollRef.current = true;
   }, [summary.conversation.id]);
 
   useEffect(() => {
+    if (needsInstantScrollRef.current) {
+      const container = scrollContainerRef.current;
+      if (
+        container &&
+        messages.length > 0 &&
+        messages[0].conversation_id === summary.conversation.id
+      ) {
+        container.scrollTop = container.scrollHeight;
+        needsInstantScrollRef.current = false;
+      }
+      return;
+    }
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length]);
+  }, [messages, summary.conversation.id]);
 
   const charMap = new Map(characters.map((c) => [c.id, c]));
   const groupMembers = summary.member_ids
@@ -115,6 +151,103 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const msgById = new Map(messages.map((m) => [m.id, m]));
 
+  const scrollToMessage = (id: string) => {
+    const el = msgRefs.current.get(id);
+    el?.scrollIntoView({ behavior: "smooth", block: "center" });
+    setHighlightedMsgId(id);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMsgId(null);
+    }, 1400);
+  };
+
+  const handleCopyMessage = (msg: Message) => {
+    navigator.clipboard?.writeText(msg.content).catch(() => {});
+    setCopiedMsgId(msg.id);
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = window.setTimeout(() => {
+      setCopiedMsgId(null);
+    }, 1200);
+  };
+
+  const renderMessageActions = (msg: Message) => (
+    <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 mb-1">
+      <button
+        type="button"
+        onClick={() => {
+          setEditingMsg(null);
+          setReplyTo(msg);
+        }}
+        className="p-1 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 cursor-pointer"
+        title={t(lang, "reply")}
+      >
+        <Reply className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => handleCopyMessage(msg)}
+        className="p-1 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 cursor-pointer"
+        title={t(lang, copiedMsgId === msg.id ? "copied" : "copy")}
+      >
+        {copiedMsgId === msg.id ? (
+          <Check className="w-3.5 h-3.5 text-emerald-500" />
+        ) : (
+          <Copy className="w-3.5 h-3.5" />
+        )}
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          setReplyTo(null);
+          setEditingMsg(msg);
+          setText(msg.content);
+        }}
+        className="p-1 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 cursor-pointer"
+        title={t(lang, "edit")}
+      >
+        <Pencil className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => onDeleteMessage(msg.id)}
+        className="p-1 rounded-lg hover:bg-rose-500/15 text-rose-500 cursor-pointer"
+        title={t(lang, "delete")}
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  );
+
+  const isSameDay = (aMs: number, bMs: number) => {
+    const a = new Date(aMs);
+    const b = new Date(bMs);
+    return (
+      a.getFullYear() === b.getFullYear() &&
+      a.getMonth() === b.getMonth() &&
+      a.getDate() === b.getDate()
+    );
+  };
+
+  const formatDatePill = (ms: number) => {
+    const dt = new Date(ms);
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const yesterdayStart = new Date(todayStart);
+    yesterdayStart.setDate(todayStart.getDate() - 1);
+    const msgStart = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
+    if (msgStart.getTime() === todayStart.getTime()) return t(lang, "today");
+    if (msgStart.getTime() === yesterdayStart.getTime()) return t(lang, "yesterday");
+    return dt.toLocaleDateString(lang === "pt" ? "pt-BR" : "en-US", {
+      day: "numeric",
+      month: "short",
+      ...(dt.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}),
+    });
+  };
+
   const formatTime = (ms: number) =>
     new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -146,7 +279,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
       </header>
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto px-5 py-4">
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <div
+          ref={scrollContainerRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            setShowScrollBottom(
+              el.scrollHeight - el.scrollTop - el.clientHeight > 160
+            );
+          }}
+          className="flex-1 overflow-y-auto px-5 py-4"
+        >
         <AnimatePresence initial={false}>
           {messages.map((msg, index) => {
             const isUser = msg.author_kind === "user";
@@ -155,7 +298,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 other &&
                   other.author_kind === msg.author_kind &&
                   other.author_character_id === msg.author_character_id &&
-                  other.author_name_snapshot === msg.author_name_snapshot
+                  other.author_name_snapshot === msg.author_name_snapshot &&
+                  isSameDay(other.created_at, msg.created_at) &&
+                  Math.abs(other.created_at - msg.created_at) <= 5 * 60 * 1000
               );
             const isFirstInGroup = !sameAuthorAs(messages[index - 1]);
             const isLastInGroup = !sameAuthorAs(messages[index + 1]);
@@ -182,10 +327,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
               ? "rounded-2xl rounded-bl-sm"
               : "rounded-2xl";
 
+            const showDatePill =
+              index === 0 || !isSameDay(messages[index - 1].created_at, msg.created_at);
+
             return (
-              <motion.div
-                key={msg.id}
-                layout
+              <React.Fragment key={msg.id}>
+                {showDatePill && (
+                  <div className="flex justify-center my-3">
+                    <span className="px-3 py-1 rounded-full text-[11px] font-medium bg-zinc-200/80 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-300">
+                      {formatDatePill(msg.created_at)}
+                    </span>
+                  </div>
+                )}
+                <motion.div
+                  layout
                 initial={{ opacity: 0, y: 10, scale: 0.97 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.92 }}
@@ -229,55 +384,36 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     )
                   )}
 
-                  {isUser && (
-                    <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 mb-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingMsg(null);
-                          setReplyTo(msg);
-                        }}
-                        className="p-1 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 cursor-pointer"
-                        title={t(lang, "reply")}
-                      >
-                        <Reply className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReplyTo(null);
-                          setEditingMsg(msg);
-                          setText(msg.content);
-                        }}
-                        className="p-1 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 cursor-pointer"
-                        title={t(lang, "edit")}
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteMessage(msg.id)}
-                        className="p-1 rounded-lg hover:bg-rose-500/15 text-rose-500 cursor-pointer"
-                        title={t(lang, "delete")}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
+                  {isUser && renderMessageActions(msg)}
 
                   <div
+                    ref={(el) => {
+                      if (el) msgRefs.current.set(msg.id, el);
+                      else msgRefs.current.delete(msg.id);
+                    }}
                     className={cn(
-                      "px-3.5 py-2 text-sm leading-relaxed shadow-sm",
+                      "px-3.5 py-2 text-sm leading-relaxed shadow-sm transition-shadow",
                       bubbleRadius,
                       isUser
                         ? "bg-indigo-600 text-white"
-                        : "bg-zinc-200 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100"
+                        : "bg-zinc-200 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100",
+                      highlightedMsgId === msg.id &&
+                        "ring-2 ring-indigo-400 ring-offset-2 ring-offset-white dark:ring-offset-zinc-900"
                     )}
                   >
                     {quoted && (
                       <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => scrollToMessage(quoted.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            scrollToMessage(quoted.id);
+                          }
+                        }}
                         className={cn(
-                          "mb-1.5 pl-2.5 border-l-2 text-xs opacity-85 truncate max-w-[260px]",
+                          "mb-1.5 pl-2.5 border-l-2 text-xs opacity-85 hover:opacity-100 truncate max-w-[260px] cursor-pointer transition-opacity",
                           isUser
                             ? "border-white/50"
                             : "border-indigo-500/60"
@@ -315,47 +451,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     )}
                   </div>
 
-                  {!isUser && (
-                    <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 mb-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingMsg(null);
-                          setReplyTo(msg);
-                        }}
-                        className="p-1 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 cursor-pointer"
-                        title={t(lang, "reply")}
-                      >
-                        <Reply className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReplyTo(null);
-                          setEditingMsg(msg);
-                          setText(msg.content);
-                        }}
-                        className="p-1 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 cursor-pointer"
-                        title={t(lang, "edit")}
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteMessage(msg.id)}
-                        className="p-1 rounded-lg hover:bg-rose-500/15 text-rose-500 cursor-pointer"
-                        title={t(lang, "delete")}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
+                  {!isUser && renderMessageActions(msg)}
                 </div>
               </motion.div>
+              </React.Fragment>
             );
           })}
         </AnimatePresence>
         <div ref={bottomRef} />
+        </div>
+        {showScrollBottom && (
+          <button
+            type="button"
+            onClick={() =>
+              bottomRef.current?.scrollIntoView({ behavior: "smooth" })
+            }
+            aria-label="Scroll to bottom"
+            className="absolute bottom-4 right-5 w-9 h-9 rounded-full bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 shadow-md flex items-center justify-center text-zinc-600 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
+          >
+            <ArrowDown className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       {/* Composer */}

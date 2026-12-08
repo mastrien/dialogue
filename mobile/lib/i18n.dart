@@ -57,6 +57,13 @@ const Map<String, Map<String, String>> _strings = {
     'adjustPhoto': 'Adjust Photo',
     'zoom': 'Zoom',
     'confirm': 'Confirm',
+    'today': 'Today',
+    'yesterday': 'Yesterday',
+    'filterAll': 'All',
+    'filterDirect': 'Direct',
+    'filterGroups': 'Groups',
+    'copy': 'Copy',
+    'copied': 'Copied',
   },
   'pt': {
     'appTitle': 'Dialogue',
@@ -116,6 +123,13 @@ const Map<String, Map<String, String>> _strings = {
     'adjustPhoto': 'Ajustar Foto',
     'zoom': 'Zoom',
     'confirm': 'Confirmar',
+    'today': 'Hoje',
+    'yesterday': 'Ontem',
+    'filterAll': 'Todas',
+    'filterDirect': '1-1',
+    'filterGroups': 'Grupos',
+    'copy': 'Copiar',
+    'copied': 'Copiado',
   },
 };
 

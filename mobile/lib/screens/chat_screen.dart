@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../i18n.dart';
@@ -37,6 +38,21 @@ class _ChatScreenState extends State<ChatScreen> {
   String? _selectedGroupCharId;
   Message? _replyTo;
   Message? _editingMsg;
+  bool _hasInitialScrolled = false;
+  bool _showScrollToBottom = false;
+  final Map<String, GlobalKey> _msgKeys = {};
+  String? _highlightedMsgId;
+  Timer? _highlightTimer;
+
+  void _onScrollChanged() {
+    if (!_scrollController.hasClients) return;
+    final dist =
+        _scrollController.position.maxScrollExtent - _scrollController.offset;
+    final show = dist > 160;
+    if (show != _showScrollToBottom) {
+      setState(() => _showScrollToBottom = show);
+    }
+  }
 
   @override
   void initState() {
@@ -44,11 +60,58 @@ class _ChatScreenState extends State<ChatScreen> {
     _summary = widget.summary;
     _characters = widget.characters;
     _selectedGroupCharId = _summary.memberIds.isNotEmpty ? _summary.memberIds.first : null;
+    _scrollController.addListener(_onScrollChanged);
     if (widget.initialMessages != null) {
       _messages = widget.initialMessages!;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scrollController.hasClients && !_hasInitialScrolled) {
+          _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+          _hasInitialScrolled = true;
+        }
+      });
     } else {
       _loadMessages();
     }
+  }
+
+  @override
+  void dispose() {
+    _highlightTimer?.cancel();
+    _scrollController.removeListener(_onScrollChanged);
+    _scrollController.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _scrollToMessage(String id) {
+    final targetContext = _msgKeys[id]?.currentContext;
+    if (targetContext != null) {
+      Scrollable.ensureVisible(
+        targetContext,
+        duration: const Duration(milliseconds: 280),
+        alignment: 0.4,
+        curve: Curves.easeOut,
+      );
+    } else {
+      final targetIdx = _messages.indexWhere((m) => m.id == id);
+      if (targetIdx != -1 && _scrollController.hasClients && _messages.isNotEmpty) {
+        final fraction = targetIdx / _messages.length;
+        final offset = (fraction * _scrollController.position.maxScrollExtent)
+            .clamp(0.0, _scrollController.position.maxScrollExtent);
+        _scrollController.animateTo(
+          offset,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOut,
+        );
+      }
+    }
+    _highlightTimer?.cancel();
+    setState(() => _highlightedMsgId = id);
+    _highlightTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) {
+        setState(() => _highlightedMsgId = null);
+      }
+    });
   }
 
   Future<void> _loadMessages() async {
@@ -64,11 +127,16 @@ class _ChatScreenState extends State<ChatScreen> {
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOut,
-        );
+        if (!_hasInitialScrolled) {
+          _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+          _hasInitialScrolled = true;
+        } else {
+          _scrollController.animateTo(
+            _scrollController.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOut,
+          );
+        }
       }
     });
   }
@@ -125,6 +193,21 @@ class _ChatScreenState extends State<ChatScreen> {
               },
             ),
             ListTile(
+              leading: const Icon(Icons.copy_outlined),
+              title: Text(tr(widget.lang, 'copy')),
+              onTap: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                Navigator.pop(ctx);
+                await Clipboard.setData(ClipboardData(text: msg.content));
+                messenger.showSnackBar(
+                  SnackBar(
+                    content: Text(tr(widget.lang, 'copied')),
+                    duration: const Duration(seconds: 1),
+                  ),
+                );
+              },
+            ),
+            ListTile(
               leading: const Icon(Icons.edit),
               title: Text(tr(widget.lang, 'edit')),
               onTap: () {
@@ -150,6 +233,33 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       ),
     );
+  }
+
+  bool _isSameDay(int aMs, int bMs) {
+    final a = DateTime.fromMillisecondsSinceEpoch(aMs);
+    final b = DateTime.fromMillisecondsSinceEpoch(bMs);
+    return a.year == b.year && a.month == b.month && a.day == b.day;
+  }
+
+  String _formatDatePill(int ms, String lang) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(ms);
+    final now = DateTime.now();
+    final todayStart = DateTime(now.year, now.month, now.day);
+    final yesterdayStart = todayStart.subtract(const Duration(days: 1));
+    final msgStart = DateTime(dt.year, dt.month, dt.day);
+    if (msgStart == todayStart) return tr(lang, 'today');
+    if (msgStart == yesterdayStart) return tr(lang, 'yesterday');
+    const monthsEn = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    const monthsPt = [
+      'jan.', 'fev.', 'mar.', 'abr.', 'mai.', 'jun.',
+      'jul.', 'ago.', 'set.', 'out.', 'nov.', 'dez.',
+    ];
+    final mName = (lang == 'pt' ? monthsPt : monthsEn)[dt.month - 1];
+    final base = lang == 'pt' ? '${dt.day} de $mName' : '$mName ${dt.day}';
+    return dt.year != now.year ? '$base, ${dt.year}' : base;
   }
 
   @override
@@ -243,8 +353,10 @@ class _ChatScreenState extends State<ChatScreen> {
       body: Column(
         children: [
           Expanded(
-            child: ListView.builder(
-              controller: _scrollController,
+            child: Stack(
+              children: [
+                ListView.builder(
+                  controller: _scrollController,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               itemCount: _messages.length,
               itemBuilder: (context, idx) {
@@ -254,7 +366,9 @@ class _ChatScreenState extends State<ChatScreen> {
                     other != null &&
                     other.authorKind == msg.authorKind &&
                     other.authorCharacterId == msg.authorCharacterId &&
-                    other.authorNameSnapshot == msg.authorNameSnapshot;
+                    other.authorNameSnapshot == msg.authorNameSnapshot &&
+                    _isSameDay(other.createdAt, msg.createdAt) &&
+                    (other.createdAt - msg.createdAt).abs() <= 5 * 60 * 1000;
 
                 final isFirstInGroup =
                     idx == 0 || !sameAuthor(_messages[idx - 1]);
@@ -306,9 +420,12 @@ class _ChatScreenState extends State<ChatScreen> {
                       Radius.circular(isUser && isLastInGroup ? 4 : 18),
                 );
 
-                return Padding(
+                final showDatePill =
+                    idx == 0 || !_isSameDay(_messages[idx - 1].createdAt, msg.createdAt);
+
+                final msgWidget = Padding(
                   padding: EdgeInsets.only(
-                    top: isFirstInGroup ? (idx == 0 ? 0 : 12) : 3,
+                    top: (isFirstInGroup && !showDatePill) ? (idx == 0 ? 0 : 12) : 3,
                   ),
                   child: _SwipeToReply(
                     onReply: () => setState(() {
@@ -360,40 +477,83 @@ class _ChatScreenState extends State<ChatScreen> {
                                   const SizedBox(width: 8),
                                 ],
                                 Flexible(
-                                  child: Container(
+                                  child: AnimatedContainer(
+                                    key: _msgKeys.putIfAbsent(
+                                        msg.id, () => GlobalKey()),
+                                    duration: const Duration(milliseconds: 250),
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: 14, vertical: 9),
                                     decoration: BoxDecoration(
                                       color: bubbleColor,
                                       borderRadius: borderRadius,
+                                      border: _highlightedMsgId == msg.id
+                                          ? Border.all(
+                                              color: const Color(0xFF818CF8),
+                                              width: 2,
+                                            )
+                                          : null,
                                     ),
                                     child: Column(
                                       crossAxisAlignment:
                                           CrossAxisAlignment.start,
                                       children: [
                                         if (quoted != null)
-                                          Container(
-                                            margin:
-                                                const EdgeInsets.only(bottom: 6),
-                                            padding:
-                                                const EdgeInsets.only(left: 8),
-                                            decoration: BoxDecoration(
-                                              border: Border(
-                                                left: BorderSide(
-                                                  color: isUser
-                                                      ? Colors.white54
-                                                      : const Color(0xFF6366F1),
-                                                  width: 2,
+                                          GestureDetector(
+                                            onTap: () =>
+                                                _scrollToMessage(quoted.id),
+                                            child: Container(
+                                              margin:
+                                                  const EdgeInsets.only(bottom: 6),
+                                              padding:
+                                                  const EdgeInsets.only(left: 8),
+                                              decoration: BoxDecoration(
+                                                border: Border(
+                                                  left: BorderSide(
+                                                    color: isUser
+                                                        ? Colors.white54
+                                                        : const Color(0xFF6366F1),
+                                                    width: 2,
+                                                  ),
                                                 ),
                                               ),
-                                            ),
-                                            child: Text(
-                                              quoted.content,
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                  color: metaColor,
-                                                  fontSize: 12),
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    quoted.authorKind == 'user'
+                                                        ? tr(widget.lang, 'you')
+                                                        : (charMap[quoted
+                                                                    .authorCharacterId]
+                                                                ?.name ??
+                                                            (quoted.authorNameSnapshot
+                                                                    .isNotEmpty
+                                                                ? quoted
+                                                                    .authorNameSnapshot
+                                                                : tr(widget.lang,
+                                                                    'removedCharacter'))),
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      color: isUser
+                                                          ? Colors.white
+                                                          : nameColor,
+                                                      fontSize: 11,
+                                                      fontWeight: FontWeight.w600,
+                                                    ),
+                                                  ),
+                                                  Text(
+                                                    quoted.content,
+                                                    maxLines: 2,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                        color: metaColor,
+                                                        fontSize: 12),
+                                                  ),
+                                                ],
+                                              ),
                                             ),
                                           ),
                                         if (isShortInline)
@@ -431,37 +591,47 @@ class _ChatScreenState extends State<ChatScreen> {
                                               ),
                                             ],
                                           )
-                                        else ...[
-                                          Text(
-                                            msg.content,
-                                            style: TextStyle(
-                                                color: textColor, fontSize: 15),
-                                          ),
-                                          const SizedBox(height: 4),
-                                          Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              if (msg.editedAt != null)
-                                                Padding(
-                                                  padding:
-                                                      const EdgeInsets.only(
-                                                          right: 6),
-                                                  child: Text(
-                                                    tr(widget.lang, 'edited'),
-                                                    style: TextStyle(
-                                                        color: metaColor,
-                                                        fontSize: 10),
-                                                  ),
+                                        else
+                                          IntrinsicWidth(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.stretch,
+                                              children: [
+                                                Text(
+                                                  msg.content,
+                                                  style: TextStyle(
+                                                      color: textColor,
+                                                      fontSize: 15),
                                                 ),
-                                              Text(
-                                                timeStr,
-                                                style: TextStyle(
-                                                    color: metaColor,
-                                                    fontSize: 10),
-                                              ),
-                                            ],
+                                                const SizedBox(height: 4),
+                                                Row(
+                                                  mainAxisAlignment:
+                                                      MainAxisAlignment.end,
+                                                  children: [
+                                                    if (msg.editedAt != null)
+                                                      Padding(
+                                                        padding:
+                                                            const EdgeInsets
+                                                                .only(right: 6),
+                                                        child: Text(
+                                                          tr(widget.lang,
+                                                              'edited'),
+                                                          style: TextStyle(
+                                                              color: metaColor,
+                                                              fontSize: 10),
+                                                        ),
+                                                      ),
+                                                    Text(
+                                                      timeStr,
+                                                      style: TextStyle(
+                                                          color: metaColor,
+                                                          fontSize: 10),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ],
+                                            ),
                                           ),
-                                        ],
                                       ],
                                     ),
                                   ),
@@ -475,7 +645,57 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                 ),
                 );
+                if (!showDatePill) return msgWidget;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: EdgeInsets.only(top: idx == 0 ? 2 : 12, bottom: 8),
+                      child: Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            _formatDatePill(msg.createdAt, widget.lang),
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: isDark ? Colors.white70 : Colors.black54,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    msgWidget,
+                  ],
+                );
               },
+            ),
+                if (_showScrollToBottom)
+                  Positioned(
+                    right: 14,
+                    bottom: 14,
+                    child: FloatingActionButton.small(
+                      heroTag: 'chat_scroll_bottom',
+                      onPressed: () {
+                        if (_scrollController.hasClients) {
+                          _scrollController.animateTo(
+                            _scrollController.position.maxScrollExtent,
+                            duration: const Duration(milliseconds: 250),
+                            curve: Curves.easeOut,
+                          );
+                        }
+                      },
+                      child: const Icon(Icons.arrow_downward),
+                    ),
+                  ),
+              ],
             ),
           ),
 

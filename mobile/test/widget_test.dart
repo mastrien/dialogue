@@ -323,4 +323,138 @@ void main() {
     );
     expect(find.text('New Group'), findsOneWidget);
   });
+
+  testWidgets('HomeScreen filters conversations and shows author prefix',
+      (tester) async {
+    final c = await RustBridge.createCharacter(
+      name: 'Aria',
+      description: 'Direct test',
+      bubbleColor: '#6366F1',
+    );
+    final convs = await RustBridge.listConversations();
+    final directConv = convs.firstWhere((e) => e.character?.id == c.id);
+    await RustBridge.sendMessage(
+      conversationId: directConv.conversation.id,
+      authorKind: 'user',
+      content: 'Hi Aria',
+    );
+    await RustBridge.createGroup(
+      name: 'Squad',
+      description: 'Group test',
+      memberCharacterIds: [c.id],
+    );
+
+    final settings = await RustBridge.getSettings();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          settings: settings,
+          onSettingsChanged: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('You: Hi Aria'), findsOneWidget);
+    expect(find.text('Aria'), findsOneWidget);
+    expect(find.text('Squad'), findsOneWidget);
+
+    await tester.tap(find.text('Groups'));
+    await tester.pumpAndSettle();
+    expect(find.text('Squad'), findsOneWidget);
+    expect(find.text('Aria'), findsNothing);
+
+    await tester.tap(find.text('Direct'));
+    await tester.pumpAndSettle();
+    expect(find.text('Aria'), findsOneWidget);
+    expect(find.text('Squad'), findsNothing);
+
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    expect(find.text('Aria'), findsOneWidget);
+    expect(find.text('Squad'), findsOneWidget);
+  });
+
+  testWidgets(
+      'ChatScreen shows date pills, breaks group >5min, shows reply author and copy',
+      (tester) async {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final alice = Character(
+      id: 'c1',
+      name: 'Alice',
+      description: '',
+      bubbleColor: '#EC4899',
+      createdAt: nowMs - 700000,
+      updatedAt: nowMs - 700000,
+    );
+    final summary = ConversationSummary(
+      conversation: Conversation(
+        id: 'g2',
+        kind: 'group',
+        name: 'Team',
+        description: '',
+        createdAt: nowMs - 700000,
+        updatedAt: nowMs - 700000,
+      ),
+      memberIds: ['c1'],
+    );
+    final messages = [
+      Message(
+        id: 'm10',
+        conversationId: 'g2',
+        authorKind: 'character',
+        authorCharacterId: 'c1',
+        authorNameSnapshot: 'Alice',
+        content: 'Earlier message',
+        createdAt: nowMs - 10 * 60 * 1000,
+        updatedAt: nowMs - 10 * 60 * 1000,
+      ),
+      Message(
+        id: 'm11',
+        conversationId: 'g2',
+        authorKind: 'character',
+        authorCharacterId: 'c1',
+        authorNameSnapshot: 'Alice',
+        content: 'Later message after a longer pause in conversation',
+        replyToMessageId: 'm10',
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(
+          lang: 'en',
+          summary: summary,
+          characters: [alice],
+          initialMessages: messages,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Today date pill
+    expect(find.text('Today'), findsOneWidget);
+    // Grouping breaks after 5 min + quoted reply author name: 'Alice' appears
+    // as header for m10, header for m11, and author inside m11's quote block.
+    expect(
+      find.descendant(
+        of: find.byType(ListView),
+        matching: find.text('Alice'),
+      ),
+      findsNWidgets(3),
+    );
+
+    // Tap quoted message to highlight and trigger scroll
+    await tester.tap(find.text('Earlier message').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    // Advance past highlight clear timer
+    await tester.pump(const Duration(milliseconds: 1500));
+
+    // Long press opens Copy option
+    await tester.longPress(find.text('Earlier message').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Copy'), findsOneWidget);
+  });
 }
