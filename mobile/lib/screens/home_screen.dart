@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:ota_update/ota_update.dart';
+import '../draft_store.dart';
 import '../i18n.dart';
 import '../models.dart';
 import '../rust_bridge.dart';
@@ -263,22 +264,50 @@ class _HomeScreenState extends State<HomeScreen> {
                               overflow: TextOverflow.ellipsis,
                               style:
                                   const TextStyle(fontWeight: FontWeight.w600)),
-                          subtitle: Text(
-                            () {
-                              final last = item.lastMessage;
-                              if (last == null) return tr(lang, 'noMessagesYet');
-                              final prefix = last.authorKind == 'user'
-                                  ? tr(lang, 'you')
-                                  : (last.authorNameSnapshot.isNotEmpty
-                                      ? last.authorNameSnapshot
-                                      : (item.character?.name ?? ''));
-                              return prefix.isNotEmpty
+                          subtitle: () {
+                            final draftText =
+                                DraftStore.get(item.conversation.id).trim();
+                            if (draftText.isNotEmpty) {
+                              return Text.rich(
+                                TextSpan(
+                                  children: [
+                                    TextSpan(
+                                      text: '${tr(lang, 'draft')}: ',
+                                      style: TextStyle(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .error,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    TextSpan(text: draftText),
+                                  ],
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              );
+                            }
+                            final last = item.lastMessage;
+                            if (last == null) {
+                              return Text(
+                                tr(lang, 'noMessagesYet'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              );
+                            }
+                            final prefix = last.authorKind == 'user'
+                                ? tr(lang, 'you')
+                                : (last.authorNameSnapshot.isNotEmpty
+                                    ? last.authorNameSnapshot
+                                    : (item.character?.name ?? ''));
+                            return Text(
+                              prefix.isNotEmpty
                                   ? '$prefix: ${last.content}'
-                                  : last.content;
-                            }(),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                                  : last.content,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            );
+                          }(),
                           trailing: Text(
                             _formatSmartListDate(item.lastMessage?.createdAt, lang),
                             style: Theme.of(context)

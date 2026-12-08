@@ -35,6 +35,31 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [update, setUpdate] = useState<Update | null>(null);
   const [updateProgress, setUpdateProgress] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem("dialogue_drafts");
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const handleDraftChange = (convId: string, text: string) => {
+    setDrafts((prev) => {
+      const next = { ...prev };
+      if (text.trim().length === 0) {
+        delete next[convId];
+      } else {
+        next[convId] = text;
+      }
+      try {
+        localStorage.setItem("dialogue_drafts", JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  };
 
   const refreshAll = async () => {
     const [chars, convs] = await Promise.all([
@@ -104,6 +129,7 @@ export function App() {
         lang={settings.language}
         conversations={conversations}
         selectedId={selectedConvId}
+        drafts={drafts}
         onSelect={setSelectedConvId}
         onNewCharacter={() => {
           setEditingChar(null);
@@ -122,6 +148,10 @@ export function App() {
           summary={selectedSummary}
           characters={characters}
           messages={messages}
+          draft={drafts[selectedSummary.conversation.id] ?? ""}
+          onDraftChange={(val) =>
+            handleDraftChange(selectedSummary.conversation.id, val)
+          }
           onSendMessage={async ({
             authorKind,
             authorCharacterId,

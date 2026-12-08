@@ -69,6 +69,11 @@ const dict = {
     filterGroups: "Groups",
     copy: "Copy",
     copied: "Copied",
+    draft: "Draft",
+    deleteMessage: "Delete Message",
+    confirmDeleteMessage: "Delete this message? This cannot be undone.",
+    emoji: "Emoji",
+    switchSpeaker: "Switch speaker",
   },
   pt: {
     appTitle: "Dialogue",
@@ -138,6 +143,11 @@ const dict = {
     filterGroups: "Grupos",
     copy: "Copiar",
     copied: "Copiado",
+    draft: "Rascunho",
+    deleteMessage: "Apagar Mensagem",
+    confirmDeleteMessage: "Apagar esta mensagem? Esta ação não pode ser desfeita.",
+    emoji: "Emoji",
+    switchSpeaker: "Alternar autor",
   },
 } as const;
 

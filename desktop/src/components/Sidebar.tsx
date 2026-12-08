@@ -10,6 +10,7 @@ interface SidebarProps {
   lang: Language;
   conversations: ConversationSummary[];
   selectedId: string | null;
+  drafts?: Record<string, string>;
   onSelect: (id: string) => void;
   onNewCharacter: () => void;
   onNewGroup: () => void;
@@ -20,6 +21,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   lang,
   conversations,
   selectedId,
+  drafts,
   onSelect,
   onNewCharacter,
   onNewGroup,
@@ -179,6 +181,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </div>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
                     {(() => {
+                      const draftText = drafts?.[item.conversation.id]?.trim();
+                      if (draftText) {
+                        return (
+                          <>
+                            <span className="text-rose-500 dark:text-rose-400 font-medium">
+                              {t(lang, "draft")}:{" "}
+                            </span>
+                            {draftText}
+                          </>
+                        );
+                      }
                       const last = item.last_message;
                       if (!last) return t(lang, "noMessagesYet");
                       const prefix =

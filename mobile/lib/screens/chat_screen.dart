@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../draft_store.dart';
 import '../i18n.dart';
 import '../models.dart';
 import '../rust_bridge.dart';
@@ -29,6 +30,7 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> {
   final TextEditingController _controller = TextEditingController();
   final ScrollController _scrollController = ScrollController();
+  final FocusNode _inputFocusNode = FocusNode();
 
   late ConversationSummary _summary;
   late List<Character> _characters;
@@ -38,8 +40,17 @@ class _ChatScreenState extends State<ChatScreen> {
   String? _selectedGroupCharId;
   Message? _replyTo;
   Message? _editingMsg;
+  static const List<String> _quickEmojis = [
+    '😀', '😂', '😅', '😊', '😍', '🥰', '😎', '🤔',
+    '😢', '😭', '😡', '😱', '🤯', '🥳', '🙏', '👍',
+    '👎', '❤️', '💔', '🔥', '✨', '🎉', '💯', '👀',
+    '👏', '🙌', '🤝', '💀', '😴', '🤗', '🫡', '🫠',
+    '🫶', '⭐', '⚡', '☕', '🍕', '🎵', '📌', '✅',
+  ];
+
   bool _hasInitialScrolled = false;
   bool _showScrollToBottom = false;
+  bool _showEmojiPicker = false;
   final Map<String, GlobalKey> _msgKeys = {};
   String? _highlightedMsgId;
   Timer? _highlightTimer;
@@ -60,6 +71,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _summary = widget.summary;
     _characters = widget.characters;
     _selectedGroupCharId = _summary.memberIds.isNotEmpty ? _summary.memberIds.first : null;
+    _controller.text = DraftStore.get(_summary.conversation.id);
     _scrollController.addListener(_onScrollChanged);
     if (widget.initialMessages != null) {
       _messages = widget.initialMessages!;
@@ -80,6 +92,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _scrollController.removeListener(_onScrollChanged);
     _scrollController.dispose();
     _controller.dispose();
+    _inputFocusNode.dispose();
     super.dispose();
   }
 
@@ -141,15 +154,31 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  void _insertEmoji(String emoji) {
+    final text = _controller.text;
+    final sel = _controller.selection;
+    final start = sel.isValid && sel.start >= 0 ? sel.start : text.length;
+    final end = sel.isValid && sel.end >= 0 ? sel.end : text.length;
+    final next = text.replaceRange(start, end, emoji);
+    _controller.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + emoji.length),
+    );
+    if (_editingMsg == null) {
+      DraftStore.set(_summary.conversation.id, next);
+    }
+  }
+
   Future<void> _send() async {
     final text = _controller.text.trim();
     if (text.isEmpty) return;
 
     if (_editingMsg != null) {
       await RustBridge.editMessage(_editingMsg!.id, text);
+      final draft = DraftStore.get(_summary.conversation.id);
       setState(() {
         _editingMsg = null;
-        _controller.clear();
+        _controller.text = draft;
       });
       await _loadMessages();
       return;
@@ -167,11 +196,31 @@ class _ChatScreenState extends State<ChatScreen> {
       content: text,
       replyToMessageId: _replyTo?.id,
     );
+    DraftStore.set(_summary.conversation.id, '');
     setState(() {
       _replyTo = null;
       _controller.clear();
     });
     await _loadMessages();
+  }
+
+  void _startReply(Message msg) {
+    setState(() {
+      _editingMsg = null;
+      _replyTo = msg;
+    });
+    _inputFocusNode.requestFocus();
+  }
+
+  void _startEdit(Message msg) {
+    setState(() {
+      _replyTo = null;
+      _editingMsg = msg;
+      _controller.text = msg.content;
+      _controller.selection =
+          TextSelection.collapsed(offset: msg.content.length);
+    });
+    _inputFocusNode.requestFocus();
   }
 
   void _showMessageActions(Message msg) {
@@ -186,10 +235,7 @@ class _ChatScreenState extends State<ChatScreen> {
               title: Text(tr(widget.lang, 'reply')),
               onTap: () {
                 Navigator.pop(ctx);
-                setState(() {
-                  _editingMsg = null;
-                  _replyTo = msg;
-                });
+                _startReply(msg);
               },
             ),
             ListTile(
@@ -212,11 +258,7 @@ class _ChatScreenState extends State<ChatScreen> {
               title: Text(tr(widget.lang, 'edit')),
               onTap: () {
                 Navigator.pop(ctx);
-                setState(() {
-                  _replyTo = null;
-                  _editingMsg = msg;
-                  _controller.text = msg.content;
-                });
+                _startEdit(msg);
               },
             ),
             ListTile(
@@ -225,8 +267,30 @@ class _ChatScreenState extends State<ChatScreen> {
                   style: const TextStyle(color: Colors.redAccent)),
               onTap: () async {
                 Navigator.pop(ctx);
-                await RustBridge.deleteMessage(msg.id);
-                await _loadMessages();
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (dCtx) => AlertDialog(
+                    title: Text(tr(widget.lang, 'deleteMessage')),
+                    content: Text(tr(widget.lang, 'confirmDeleteMessage')),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(dCtx, false),
+                        child: Text(tr(widget.lang, 'cancel')),
+                      ),
+                      TextButton(
+                        onPressed: () => Navigator.pop(dCtx, true),
+                        child: Text(
+                          tr(widget.lang, 'delete'),
+                          style: const TextStyle(color: Colors.redAccent),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+                if (ok == true) {
+                  await RustBridge.deleteMessage(msg.id);
+                  await _loadMessages();
+                }
               },
             ),
           ],
@@ -428,10 +492,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     top: (isFirstInGroup && !showDatePill) ? (idx == 0 ? 0 : 12) : 3,
                   ),
                   child: _SwipeToReply(
-                    onReply: () => setState(() {
-                      _editingMsg = null;
-                      _replyTo = msg;
-                    }),
+                    onReply: () => _startReply(msg),
                     child: Align(
                       alignment:
                           isUser ? Alignment.centerRight : Alignment.centerLeft,
@@ -721,7 +782,8 @@ class _ChatScreenState extends State<ChatScreen> {
                         _replyTo = null;
                         if (_editingMsg != null) {
                           _editingMsg = null;
-                          _controller.clear();
+                          _controller.text =
+                              DraftStore.get(_summary.conversation.id);
                         }
                       });
                     },
@@ -730,66 +792,146 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
 
-          // Author Toggle (1-1) or Selector (Group)
-          if (_editingMsg == null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-              child: isDirect
-                  ? SegmentedButton<String>(
-                      segments: [
-                        ButtonSegment(
-                          value: 'user',
-                          label: Text(tr(widget.lang, 'you')),
-                        ),
-                        ButtonSegment(
-                          value: 'character',
-                          label: Text(_summary.character?.name ?? '?'),
-                        ),
-                      ],
-                      selected: {_authorKind},
-                      onSelectionChanged: (s) =>
-                          setState(() => _authorKind = s.first),
-                    )
-                  : SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          ChoiceChip(
-                            label: Text(tr(widget.lang, 'you')),
-                            selected: _authorKind == 'user',
-                            onSelected: (_) =>
-                                setState(() => _authorKind = 'user'),
-                          ),
-                          const SizedBox(width: 6),
-                          ...groupMembers.map((m) => Padding(
-                                padding: const EdgeInsets.only(right: 6),
-                                child: ChoiceChip(
-                                  label: Text(m.name),
-                                  selected: _authorKind == 'character' &&
-                                      _selectedGroupCharId == m.id,
-                                  onSelected: (_) => setState(() {
-                                    _authorKind = 'character';
-                                    _selectedGroupCharId = m.id;
-                                  }),
-                                ),
-                              )),
-                        ],
-                      ),
-                    ),
-            ),
-
           // Input bar
           SafeArea(
             top: false,
             child: Padding(
               padding: const EdgeInsets.all(10),
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
+                  if (_editingMsg == null) ...[
+                    () {
+                      final activeChar = isDirect
+                          ? _summary.character
+                          : groupMembers
+                              .where((m) => m.id == _selectedGroupCharId)
+                              .firstOrNull;
+                      final activeName = _authorKind == 'user'
+                          ? tr(widget.lang, 'you')
+                          : (activeChar?.name ?? '?');
+                      final activeAvatar =
+                          _authorKind == 'user' ? null : activeChar?.avatarPath;
+                      final activeColorHex = _authorKind == 'user'
+                          ? '#4F46E5'
+                          : (activeChar?.bubbleColor ?? '#6366F1');
+
+                      Widget speakerChip(IconData badgeIcon) => Padding(
+                            padding: const EdgeInsets.all(2),
+                            child: Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                SmoothAvatar(
+                                  name: activeName,
+                                  avatarPath: activeAvatar,
+                                  colorHex: activeColorHex,
+                                  radius: 17,
+                                ),
+                                Positioned(
+                                  right: -2,
+                                  bottom: -2,
+                                  child: Container(
+                                    padding: const EdgeInsets.all(2),
+                                    decoration: BoxDecoration(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .surface,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: Icon(badgeIcon, size: 11),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+
+                      if (isDirect) {
+                        return Tooltip(
+                          message:
+                              '${tr(widget.lang, 'switchSpeaker')}: $activeName',
+                          child: InkWell(
+                            key: const Key('author_selector_button'),
+                            borderRadius: BorderRadius.circular(20),
+                            onTap: () => setState(() {
+                              _authorKind = _authorKind == 'user'
+                                  ? 'character'
+                                  : 'user';
+                            }),
+                            child: speakerChip(Icons.swap_horiz),
+                          ),
+                        );
+                      }
+
+                      return PopupMenuButton<String>(
+                        key: const Key('author_selector_button'),
+                        tooltip:
+                            '${tr(widget.lang, 'speakingAs')}: $activeName',
+                        onSelected: (value) {
+                          setState(() {
+                            if (value == 'user') {
+                              _authorKind = 'user';
+                            } else if (value.startsWith('char:')) {
+                              _authorKind = 'character';
+                              _selectedGroupCharId = value.substring(5);
+                            }
+                          });
+                        },
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            value: 'user',
+                            child: Row(
+                              children: [
+                                SmoothAvatar(
+                                  name: tr(widget.lang, 'you'),
+                                  colorHex: '#4F46E5',
+                                  radius: 14,
+                                ),
+                                const SizedBox(width: 8),
+                                Text(tr(widget.lang, 'you')),
+                              ],
+                            ),
+                          ),
+                          ...groupMembers.map(
+                            (m) => PopupMenuItem(
+                              value: 'char:${m.id}',
+                              child: Row(
+                                children: [
+                                  SmoothAvatar(
+                                    name: m.name,
+                                    avatarPath: m.avatarPath,
+                                    colorHex: m.bubbleColor,
+                                    radius: 14,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(m.name),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                        child: speakerChip(Icons.expand_more),
+                      );
+                    }(),
+                    const SizedBox(width: 8),
+                  ],
                   Expanded(
                     child: TextField(
                       controller: _controller,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _send(),
+                      focusNode: _inputFocusNode,
+                      onTap: () {
+                        if (_showEmojiPicker) {
+                          setState(() => _showEmojiPicker = false);
+                        }
+                      },
+                      onChanged: (val) {
+                        if (_editingMsg == null) {
+                          DraftStore.set(_summary.conversation.id, val);
+                        }
+                      },
+                      minLines: 1,
+                      maxLines: 5,
+                      keyboardType: TextInputType.multiline,
+                      textInputAction: TextInputAction.newline,
                       decoration: InputDecoration(
                         hintText: tr(widget.lang, 'typeMessage'),
                         filled: true,
@@ -801,7 +943,15 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  IconButton(
+                    tooltip: tr(widget.lang, 'emoji'),
+                    icon: Icon(_showEmojiPicker
+                        ? Icons.keyboard_outlined
+                        : Icons.emoji_emotions_outlined),
+                    onPressed: () {
+                      setState(() => _showEmojiPicker = !_showEmojiPicker);
+                    },
+                  ),
                   IconButton.filled(
                     icon: Icon(_editingMsg != null ? Icons.check : Icons.send),
                     onPressed: _send,
@@ -810,6 +960,28 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           ),
+          if (_showEmojiPicker)
+            SizedBox(
+              height: 196,
+              child: Material(
+                color: Theme.of(context).colorScheme.surfaceContainerLow,
+                child: GridView.count(
+                  crossAxisCount: 8,
+                  padding: const EdgeInsets.all(8),
+                  children: _quickEmojis
+                      .map(
+                        (e) => InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () => _insertEmoji(e),
+                          child: Center(
+                            child: Text(e, style: const TextStyle(fontSize: 22)),
+                          ),
+                        ),
+                      )
+                      .toList(),
+                ),
+              ),
+            ),
         ],
       ),
     );

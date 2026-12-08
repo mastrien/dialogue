@@ -64,6 +64,11 @@ const Map<String, Map<String, String>> _strings = {
     'filterGroups': 'Groups',
     'copy': 'Copy',
     'copied': 'Copied',
+    'draft': 'Draft',
+    'deleteMessage': 'Delete Message',
+    'confirmDeleteMessage': 'Delete this message? This cannot be undone.',
+    'emoji': 'Emoji',
+    'switchSpeaker': 'Switch speaker',
   },
   'pt': {
     'appTitle': 'Dialogue',
@@ -130,6 +135,11 @@ const Map<String, Map<String, String>> _strings = {
     'filterGroups': 'Grupos',
     'copy': 'Copiar',
     'copied': 'Copiado',
+    'draft': 'Rascunho',
+    'deleteMessage': 'Apagar Mensagem',
+    'confirmDeleteMessage': 'Apagar esta mensagem? Esta ação não pode ser desfeita.',
+    'emoji': 'Emoji',
+    'switchSpeaker': 'Alternar autor',
   },
 };
 

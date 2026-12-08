@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:dialogue_mobile/draft_store.dart';
 import 'package:dialogue_mobile/i18n.dart';
 import 'package:dialogue_mobile/models.dart';
 import 'package:dialogue_mobile/rust_bridge.dart';
@@ -181,7 +182,7 @@ void main() {
     expect(find.text('Oi!'), findsOneWidget);
 
     // Toggle to character and send a longer message
-    await tester.tap(find.text('Widget Bob').last);
+    await tester.tap(find.byKey(const Key('author_selector_button')));
     await tester.pump();
     await tester.enterText(
       find.byType(TextField),
@@ -456,5 +457,73 @@ void main() {
     await tester.longPress(find.text('Earlier message').first);
     await tester.pumpAndSettle();
     expect(find.text('Copy'), findsOneWidget);
+  });
+
+  testWidgets('Drafts persist, emoji picker inserts, delete confirms',
+      (tester) async {
+    DraftStore.clearAll();
+    final c = await RustBridge.createCharacter(
+      name: 'Clara',
+      description: 'Draft & confirm test',
+      bubbleColor: '#10B981',
+    );
+    final convs = await RustBridge.listConversations();
+    final summary = convs.firstWhere((e) => e.character?.id == c.id);
+    await RustBridge.sendMessage(
+      conversationId: summary.conversation.id,
+      authorKind: 'user',
+      content: 'First msg',
+    );
+
+    final settings = await RustBridge.getSettings();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          settings: settings,
+          onSettingsChanged: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Clara's chat
+    await tester.tap(find.text('Clara'));
+    await tester.pumpAndSettle();
+
+    // Delete confirmation: Cancel keeps message, Delete removes it
+    await tester.longPress(find.text('First msg'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete Message'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('First msg'), findsOneWidget);
+
+    await tester.longPress(find.text('First msg'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete').last);
+    await tester.pumpAndSettle();
+    expect(find.text('First msg'), findsNothing);
+
+    // Open emoji picker and insert emoji + text as draft
+    await tester.tap(find.byIcon(Icons.emoji_emotions_outlined));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('😀').first);
+    await tester.pumpAndSettle();
+    expect(find.text('😀'), findsNWidgets(2));
+    await tester.enterText(find.byType(TextField), 'Hey 🔥');
+    await tester.pumpAndSettle();
+
+    // Navigate back -> HomeScreen shows Draft preview
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Hey 🔥'), findsOneWidget);
+
+    // Clean up
+    DraftStore.clearAll();
+    await RustBridge.deleteCharacter(c.id);
   });
 }

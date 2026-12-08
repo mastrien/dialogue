@@ -2,24 +2,35 @@ import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowDown,
+  ArrowLeftRight,
   Check,
+  ChevronDown,
   Copy,
   Pencil,
   Reply,
   Send,
   SlidersHorizontal,
+  Smile,
   Trash2,
   X,
 } from "lucide-react";
 import type { Character, ConversationSummary, Message } from "@/types";
 import { t, type Language } from "@/i18n";
 import {
-  AuthorToggle,
   SmoothAvatar,
   SmoothButton,
+  SmoothModal,
   springTransition,
 } from "./smoothui/Primitives";
 import { cn } from "@/lib/utils";
+
+const QUICK_EMOJIS = [
+  "😀", "😂", "😅", "😊", "😍", "🥰", "😎", "🤔",
+  "😢", "😭", "😡", "😱", "🤯", "🥳", "🙏", "👍",
+  "👎", "❤️", "💔", "🔥", "✨", "🎉", "💯", "👀",
+  "👏", "🙌", "🤝", "💀", "😴", "🤗", "🫡", "🫠",
+  "🫶", "⭐", "⚡", "☕", "🍕", "🎵", "📌", "✅",
+];
 
 interface ChatViewProps {
   lang: Language;
@@ -35,6 +46,8 @@ interface ChatViewProps {
   onEditMessage: (messageId: string, newContent: string) => Promise<void>;
   onDeleteMessage: (messageId: string) => Promise<void>;
   onEditHeader: () => void;
+  draft: string;
+  onDraftChange: (text: string) => void;
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
@@ -46,9 +59,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onEditMessage,
   onDeleteMessage,
   onEditHeader,
+  draft,
+  onDraftChange,
 }) => {
   const isDirect = summary.conversation.kind === "direct";
-  const [text, setText] = useState("");
+  const [text, setText] = useState(draft);
   const [authorKind, setAuthorKind] = useState<"user" | "character">("user");
   const [selectedGroupCharId, setSelectedGroupCharId] = useState<string | null>(
     null
@@ -58,11 +73,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [authorMenuOpen, setAuthorMenuOpen] = useState(false);
+  const [deletingMsg, setDeletingMsg] = useState<Message | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    msg: Message;
+  } | null>(null);
+  const [swipe, setSwipe] = useState<{ id: string; offset: number } | null>(null);
+  const swipeStartRef = useRef<{
+    id: string;
+    x: number;
+    y: number;
+    active: boolean;
+  } | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const msgRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const bottomRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const needsInstantScrollRef = useRef(true);
 
   useEffect(() => {
@@ -81,9 +112,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setSelectedGroupCharId(summary.member_ids[0] ?? null);
     setReplyTo(null);
     setEditingMsg(null);
-    setText("");
+    setText(draft);
     setHighlightedMsgId(null);
     setShowScrollBottom(false);
+    setEmojiOpen(false);
+    setAuthorMenuOpen(false);
+    setDeletingMsg(null);
+    setContextMenu(null);
+    setSwipe(null);
+    swipeStartRef.current = null;
     needsInstantScrollRef.current = true;
   }, [summary.conversation.id]);
 
@@ -103,6 +140,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, summary.conversation.id]);
 
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+  }, [text]);
+
   const charMap = new Map(characters.map((c) => [c.id, c]));
   const groupMembers = summary.member_ids
     .map((id) => charMap.get(id))
@@ -121,15 +165,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
     ? summary.character?.bubble_color ?? "#6366F1"
     : "#10B981";
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitMessage = async () => {
     const trimmed = text.trim();
     if (!trimmed) return;
 
     if (editingMsg) {
       await onEditMessage(editingMsg.id, trimmed);
       setEditingMsg(null);
-      setText("");
+      setText(draft);
       return;
     }
 
@@ -146,7 +189,114 @@ export const ChatView: React.FC<ChatViewProps> = ({
       replyToMessageId: replyTo?.id ?? null,
     });
     setText("");
+    onDraftChange("");
     setReplyTo(null);
+  };
+
+  const focusInput = () => {
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    });
+  };
+
+  const startReply = (msg: Message) => {
+    setEditingMsg(null);
+    setReplyTo(msg);
+    focusInput();
+  };
+
+  const startEdit = (msg: Message) => {
+    setReplyTo(null);
+    setEditingMsg(msg);
+    setText(msg.content);
+    focusInput();
+  };
+
+  const updateComposerText = (next: string) => {
+    setText(next);
+    if (!editingMsg) {
+      onDraftChange(next);
+    }
+  };
+
+  const cancelComposerMode = () => {
+    setEmojiOpen(false);
+    setAuthorMenuOpen(false);
+    setDeletingMsg(null);
+    setContextMenu(null);
+    setReplyTo(null);
+    if (editingMsg) {
+      setEditingMsg(null);
+      setText(draft);
+    }
+  };
+
+  const insertEmoji = (emoji: string) => {
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? text.length;
+    const end = el?.selectionEnd ?? text.length;
+    const next = text.slice(0, start) + emoji + text.slice(end);
+    updateComposerText(next);
+    window.requestAnimationFrame(() => {
+      const target = textareaRef.current;
+      if (!target) return;
+      target.focus();
+      const pos = start + emoji.length;
+      target.setSelectionRange(pos, pos);
+    });
+  };
+
+  const cycleSpeaker = () => {
+    if (editingMsg) return;
+    if (isDirect) {
+      setAuthorKind((prev) => (prev === "user" ? "character" : "user"));
+      return;
+    }
+    if (groupMembers.length === 0) {
+      setAuthorKind("user");
+      return;
+    }
+    if (authorKind === "user") {
+      setAuthorKind("character");
+      setSelectedGroupCharId(groupMembers[0].id);
+      return;
+    }
+    const idx = groupMembers.findIndex((m) => m.id === selectedGroupCharId);
+    if (idx === -1 || idx === groupMembers.length - 1) {
+      setAuthorKind("user");
+    } else {
+      setSelectedGroupCharId(groupMembers[idx + 1].id);
+    }
+  };
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    window.addEventListener("click", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [contextMenu]);
+
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        cancelComposerMode();
+      }
+    };
+    window.addEventListener("keydown", onGlobalKeyDown);
+    return () => window.removeEventListener("keydown", onGlobalKeyDown);
+  });
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitMessage();
   };
 
   const msgById = new Map(messages.map((m) => [m.id, m]));
@@ -178,10 +328,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 mb-1">
       <button
         type="button"
-        onClick={() => {
-          setEditingMsg(null);
-          setReplyTo(msg);
-        }}
+        onClick={() => startReply(msg)}
         className="p-1 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 cursor-pointer"
         title={t(lang, "reply")}
       >
@@ -201,11 +348,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       </button>
       <button
         type="button"
-        onClick={() => {
-          setReplyTo(null);
-          setEditingMsg(msg);
-          setText(msg.content);
-        }}
+        onClick={() => startEdit(msg)}
         className="p-1 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 cursor-pointer"
         title={t(lang, "edit")}
       >
@@ -213,7 +356,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       </button>
       <button
         type="button"
-        onClick={() => onDeleteMessage(msg.id)}
+        onClick={() => setDeletingMsg(msg)}
         className="p-1 rounded-lg hover:bg-rose-500/15 text-rose-500 cursor-pointer"
         title={t(lang, "delete")}
       >
@@ -329,6 +472,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
             const showDatePill =
               index === 0 || !isSameDay(messages[index - 1].created_at, msg.created_at);
+            const swipeOffset = swipe?.id === msg.id ? swipe.offset : 0;
 
             return (
               <React.Fragment key={msg.id}>
@@ -341,26 +485,86 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 )}
                 <motion.div
                   layout
-                initial={{ opacity: 0, y: 10, scale: 0.97 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.92 }}
-                transition={springTransition}
-                drag="x"
-                dragConstraints={{ left: 0, right: 64 }}
-                dragElastic={{ left: 0, right: 0.15 }}
-                dragSnapToOrigin
-                onDragEnd={(_, info) => {
-                  if (info.offset.x >= 42) {
-                    setEditingMsg(null);
-                    setReplyTo(msg);
-                  }
-                }}
-                className={cn(
-                  "group flex flex-col max-w-[74%]",
-                  isFirstInGroup ? (index === 0 ? "" : "mt-3.5") : "mt-1",
-                  isUser ? "ml-auto items-end" : "mr-auto items-start"
-                )}
-              >
+                  initial={{ opacity: 0, y: 10, scale: 0.97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.92 }}
+                  transition={springTransition}
+                  onPointerDown={(e) => {
+                    if (e.button !== 0) return;
+                    const target = e.target as HTMLElement | null;
+                    if (target?.closest("button, [role='button']")) return;
+                    swipeStartRef.current = {
+                      id: msg.id,
+                      x: e.clientX,
+                      y: e.clientY,
+                      active: false,
+                    };
+                  }}
+                  onPointerMove={(e) => {
+                    const start = swipeStartRef.current;
+                    if (!start || start.id !== msg.id) return;
+                    const dx = e.clientX - start.x;
+                    const dy = e.clientY - start.y;
+                    if (!start.active) {
+                      if (window.getSelection()?.toString()) {
+                        swipeStartRef.current = null;
+                        return;
+                      }
+                      if (Math.abs(dy) > 12 && Math.abs(dy) > dx) {
+                        swipeStartRef.current = null;
+                        return;
+                      }
+                      if (dx > 14 && dx > Math.abs(dy) * 1.5) {
+                        start.active = true;
+                        window.getSelection()?.removeAllRanges();
+                      } else {
+                        return;
+                      }
+                    }
+                    setSwipe({
+                      id: msg.id,
+                      offset: Math.min(64, Math.max(0, dx)),
+                    });
+                  }}
+                  onPointerUp={() => {
+                    if (swipe?.id === msg.id && swipe.offset >= 42) {
+                      startReply(msg);
+                    }
+                    swipeStartRef.current = null;
+                    if (swipe?.id === msg.id) setSwipe(null);
+                  }}
+                  onPointerCancel={() => {
+                    swipeStartRef.current = null;
+                    if (swipe?.id === msg.id) setSwipe(null);
+                  }}
+                  className={cn(
+                    "group relative flex flex-col w-full",
+                    isFirstInGroup ? (index === 0 ? "" : "mt-3.5") : "mt-1"
+                  )}
+                >
+                  {swipeOffset > 2 && (
+                    <div
+                      style={{
+                        opacity: Math.min(1, swipeOffset / 42),
+                        transform: `translateY(-50%) scale(${0.6 + 0.4 * Math.min(1, swipeOffset / 42)})`,
+                      }}
+                      className="pointer-events-none absolute left-1 top-1/2 w-7 h-7 rounded-full bg-indigo-500/15 text-indigo-500 flex items-center justify-center"
+                    >
+                      <Reply className="w-3.5 h-3.5" />
+                    </div>
+                  )}
+                  <div
+                    style={{
+                      transform:
+                        swipeOffset > 0 ? `translateX(${swipeOffset}px)` : undefined,
+                      transition:
+                        swipe?.id === msg.id ? "none" : "transform 180ms ease-out",
+                    }}
+                    className={cn(
+                      "flex flex-col max-w-[74%]",
+                      isUser ? "ml-auto items-end" : "mr-auto items-start"
+                    )}
+                  >
                 {!isDirect && !isUser && isFirstInGroup && (
                   <span
                     style={{ color: nameColor }}
@@ -390,6 +594,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     ref={(el) => {
                       if (el) msgRefs.current.set(msg.id, el);
                       else msgRefs.current.delete(msg.id);
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setContextMenu({
+                        x: Math.min(e.clientX, window.innerWidth - 180),
+                        y: Math.min(e.clientY, window.innerHeight - 170),
+                        msg,
+                      });
                     }}
                     className={cn(
                       "px-3.5 py-2 text-sm leading-relaxed shadow-sm transition-shadow",
@@ -453,6 +665,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                   {!isUser && renderMessageActions(msg)}
                 </div>
+                  </div>
               </motion.div>
               </React.Fragment>
             );
@@ -475,7 +688,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
       </div>
 
       {/* Composer */}
-      <div className="p-3.5 border-t border-zinc-200 dark:border-zinc-800/80 bg-zinc-50/80 dark:bg-zinc-950/80 space-y-2.5">
+      <div className="relative p-3.5 border-t border-zinc-200 dark:border-zinc-800/80 bg-zinc-50/80 dark:bg-zinc-950/80 space-y-2.5">
+        {emojiOpen && (
+          <div className="absolute bottom-full right-3.5 mb-2 z-30 w-72 p-2.5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl grid grid-cols-8 gap-1">
+            {QUICK_EMOJIS.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                onClick={() => insertEmoji(emoji)}
+                className="h-8 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 text-lg flex items-center justify-center cursor-pointer transition-colors"
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+        )}
         {(replyTo || editingMsg) && (
           <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-zinc-200/70 dark:bg-zinc-900 text-xs">
             <div className="truncate">
@@ -488,11 +715,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => {
-                setReplyTo(null);
-                setEditingMsg(null);
-                if (editingMsg) setText("");
-              }}
+              onClick={cancelComposerMode}
               className="p-1 text-zinc-500 hover:text-zinc-200 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
@@ -500,75 +723,250 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         )}
 
-        {/* Author Selector: Toggle for 1-1, Selector for Group */}
-        {!editingMsg && (
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="text-xs text-zinc-500 dark:text-zinc-400">
-              {t(lang, "speakingAs")}:
-            </span>
-            {isDirect ? (
-              <AuthorToggle
-                isUser={authorKind === "user"}
-                userLabel={t(lang, "you")}
-                characterLabel={summary.character?.name ?? "?"}
-                characterColor={summary.character?.bubble_color ?? "#6366F1"}
-                onToggle={(isUser) => setAuthorKind(isUser ? "user" : "character")}
-              />
-            ) : (
-              <div className="flex items-center gap-1.5 flex-wrap">
+        <form onSubmit={handleSubmit} className="flex items-end gap-2">
+          {!editingMsg && (() => {
+            const activeChar = isDirect
+              ? summary.character
+              : groupMembers.find((m) => m.id === selectedGroupCharId);
+            const activeName =
+              authorKind === "user" ? t(lang, "you") : activeChar?.name ?? "?";
+            const activeAvatar =
+              authorKind === "user" ? null : activeChar?.avatar_path;
+            const activeColor =
+              authorKind === "user"
+                ? "#4F46E5"
+                : activeChar?.bubble_color ?? "#6366F1";
+
+            return (
+              <div className="relative shrink-0">
                 <button
                   type="button"
-                  onClick={() => setAuthorKind("user")}
-                  className={cn(
-                    "px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer",
-                    authorKind === "user"
-                      ? "bg-indigo-600 text-white"
-                      : "bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300"
-                  )}
+                  title={`${t(lang, "speakingAs")}: ${activeName}`}
+                  onClick={() => {
+                    if (isDirect) {
+                      cycleSpeaker();
+                    } else {
+                      setEmojiOpen(false);
+                      setAuthorMenuOpen((v) => !v);
+                    }
+                  }}
+                  className="h-10 px-2 rounded-xl border border-zinc-300 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
-                  {t(lang, "you")}
+                  <SmoothAvatar
+                    name={activeName}
+                    avatarPath={activeAvatar}
+                    color={activeColor}
+                    size="sm"
+                  />
+                  <span className="text-xs font-medium text-zinc-700 dark:text-zinc-200 max-w-[84px] truncate">
+                    {activeName}
+                  </span>
+                  {isDirect ? (
+                    <ArrowLeftRight className="w-3 h-3 text-zinc-400" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+                  )}
                 </button>
-                {groupMembers.map((member) => {
-                  const active =
-                    authorKind === "character" && selectedGroupCharId === member.id;
-                  return (
+
+                {!isDirect && authorMenuOpen && (
+                  <div className="absolute bottom-full left-0 mb-2 z-30 min-w-[180px] p-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl space-y-0.5">
                     <button
-                      key={member.id}
                       type="button"
                       onClick={() => {
-                        setAuthorKind("character");
-                        setSelectedGroupCharId(member.id);
+                        setAuthorKind("user");
+                        setAuthorMenuOpen(false);
                       }}
-                      style={active ? { backgroundColor: member.bubble_color } : undefined}
                       className={cn(
-                        "px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer",
-                        active
-                          ? "text-white shadow-sm"
-                          : "bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300"
+                        "w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-left cursor-pointer transition-colors",
+                        authorKind === "user"
+                          ? "bg-indigo-600 text-white"
+                          : "hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200"
                       )}
                     >
-                      {member.name}
+                      <SmoothAvatar name={t(lang, "you")} color="#4F46E5" size="sm" />
+                      <span className="truncate font-medium">{t(lang, "you")}</span>
                     </button>
-                  );
-                })}
+                    {groupMembers.map((member) => {
+                      const active =
+                        authorKind === "character" &&
+                        selectedGroupCharId === member.id;
+                      return (
+                        <button
+                          key={member.id}
+                          type="button"
+                          onClick={() => {
+                            setAuthorKind("character");
+                            setSelectedGroupCharId(member.id);
+                            setAuthorMenuOpen(false);
+                          }}
+                          className={cn(
+                            "w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-left cursor-pointer transition-colors",
+                            active
+                              ? "bg-indigo-600 text-white"
+                              : "hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200"
+                          )}
+                        >
+                          <SmoothAvatar
+                            name={member.name}
+                            avatarPath={member.avatar_path}
+                            color={member.bubble_color}
+                            size="sm"
+                          />
+                          <span className="truncate font-medium">{member.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        )}
+            );
+          })()}
 
-        <form onSubmit={handleSubmit} className="flex items-center gap-2">
-          <input
-            type="text"
+          <textarea
+            ref={textareaRef}
+            rows={1}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => updateComposerText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                submitMessage();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                cancelComposerMode();
+              } else if (
+                e.key === "ArrowUp" &&
+                text === "" &&
+                !editingMsg &&
+                messages.length > 0
+              ) {
+                e.preventDefault();
+                startEdit(messages[messages.length - 1]);
+              } else if (
+                e.key === "Tab" &&
+                (text === "" || e.ctrlKey) &&
+                !editingMsg
+              ) {
+                e.preventDefault();
+                cycleSpeaker();
+              }
+            }}
             placeholder={t(lang, "typeMessage")}
-            className="flex-1 px-4 py-2.5 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 focus:border-indigo-500 focus:outline-none text-zinc-900 dark:text-zinc-100"
+            className="flex-1 px-4 py-2.5 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 focus:border-indigo-500 focus:outline-none text-zinc-900 dark:text-zinc-100 resize-none max-h-32 overflow-y-auto leading-snug"
           />
-          <SmoothButton type="submit" size="icon" className="w-10 h-10">
+          <SmoothButton
+            type="button"
+            variant="ghost"
+            size="icon"
+            title={t(lang, "emoji")}
+            onClick={() => setEmojiOpen((v) => !v)}
+            className={cn(
+              "w-10 h-10 shrink-0",
+              emojiOpen && "bg-zinc-200/80 dark:bg-zinc-800"
+            )}
+          >
+            <Smile className="w-4 h-4" />
+          </SmoothButton>
+          <SmoothButton type="submit" size="icon" className="w-10 h-10 shrink-0">
             {editingMsg ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
           </SmoothButton>
         </form>
       </div>
+
+      <SmoothModal
+        open={deletingMsg !== null}
+        onClose={() => setDeletingMsg(null)}
+        title={t(lang, "deleteMessage")}
+      >
+        {deletingMsg && (
+          <div className="space-y-4">
+            <p className="text-sm text-zinc-600 dark:text-zinc-300">
+              {t(lang, "confirmDeleteMessage")}
+            </p>
+            <div className="rounded-xl bg-zinc-100 dark:bg-zinc-800/70 px-3 py-2 text-xs text-zinc-600 dark:text-zinc-300 line-clamp-3 whitespace-pre-wrap">
+              {deletingMsg.content}
+            </div>
+            <div className="flex justify-end gap-2">
+              <SmoothButton
+                type="button"
+                variant="ghost"
+                onClick={() => setDeletingMsg(null)}
+              >
+                {t(lang, "cancel")}
+              </SmoothButton>
+              <SmoothButton
+                type="button"
+                variant="danger"
+                onClick={async () => {
+                  const target = deletingMsg;
+                  setDeletingMsg(null);
+                  await onDeleteMessage(target.id);
+                }}
+              >
+                <Trash2 className="w-4 h-4" />
+                {t(lang, "delete")}
+              </SmoothButton>
+            </div>
+          </div>
+        )}
+      </SmoothModal>
+
+      {contextMenu && (
+        <div
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 w-44 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl py-1 text-sm"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              const m = contextMenu.msg;
+              setContextMenu(null);
+              startReply(m);
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+          >
+            <Reply className="w-4 h-4" />
+            {t(lang, "reply")}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const m = contextMenu.msg;
+              setContextMenu(null);
+              handleCopyMessage(m);
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+          >
+            <Copy className="w-4 h-4" />
+            {t(lang, "copy")}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const m = contextMenu.msg;
+              setContextMenu(null);
+              startEdit(m);
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+          >
+            <Pencil className="w-4 h-4" />
+            {t(lang, "edit")}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const m = contextMenu.msg;
+              setContextMenu(null);
+              setDeletingMsg(m);
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" />
+            {t(lang, "delete")}
+          </button>
+        </div>
+      )}
     </div>
   );
 };
