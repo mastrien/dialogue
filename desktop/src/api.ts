@@ -7,6 +7,7 @@ import type {
   Message,
   PairedDevice,
   QrPairingPayload,
+  SearchMessageHit,
   SyncReport,
   UpdateInfo,
 } from "./types";
@@ -28,11 +29,19 @@ export function resolveMediaUrl(filename: string | null | undefined): string | n
 
 export const api = {
   getSettings: () => invoke<AppSettings>("get_settings"),
-  updateSettings: (params: { theme?: string; language?: string; deviceName?: string }) =>
+  updateSettings: (params: {
+    theme?: string;
+    language?: string;
+    deviceName?: string;
+    wallpaper?: string;
+    showTicks?: boolean;
+  }) =>
     invoke<AppSettings>("update_settings", {
       theme: params.theme ?? null,
       language: params.language ?? null,
       deviceName: params.deviceName ?? null,
+      wallpaper: params.wallpaper ?? null,
+      showTicks: params.showTicks ?? null,
     }),
 
   importMediaFile: (sourcePath: string) =>
@@ -83,6 +92,24 @@ export const api = {
     invoke<Message>("edit_message", { messageId, newContent }),
   deleteMessage: (messageId: string) =>
     invoke<void>("delete_message", { messageId }),
+  setConversationFlags: (params: {
+    id: string;
+    pinned?: boolean;
+    archived?: boolean;
+    wallpaper?: string | null;
+  }) =>
+    invoke<void>("set_conversation_flags", {
+      id: params.id,
+      pinned: params.pinned ?? null,
+      archived: params.archived ?? null,
+      wallpaper: params.wallpaper ?? null,
+    }),
+  toggleMessageReaction: (messageId: string, emoji: string) =>
+    invoke<Message>("toggle_message_reaction", { messageId, emoji }),
+  setMessagePinned: (messageId: string, pinned: boolean) =>
+    invoke<Message>("set_message_pinned", { messageId, pinned }),
+  searchMessages: (query: string) =>
+    invoke<SearchMessageHit[]>("search_messages", { query }),
 
   createQrPairingPayload: () => invoke<QrPairingPayload>("create_qr_pairing_payload"),
   pairWithQrPayload: (payload: QrPairingPayload) =>

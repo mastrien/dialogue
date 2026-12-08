@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from "react";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { Pencil, Trash2 } from "lucide-react";
 import type { Character, ConversationSummary } from "@/types";
+import { api } from "@/api";
 import { t, type Language } from "@/i18n";
+import { WALLPAPER_PRESETS, wallpaperLabelKey } from "@/lib/wallpaper";
 import { SmoothAvatar, SmoothButton, SmoothModal } from "./smoothui/Primitives";
 
 interface ProfileModalProps {
@@ -12,6 +15,7 @@ interface ProfileModalProps {
   onClose: () => void;
   onEdit: () => void;
   onClearHistory: () => Promise<void>;
+  onChangeWallpaper?: (wallpaper: string) => Promise<void>;
   onOpenAvatar: (target: {
     name: string;
     avatarPath?: string | null;
@@ -27,6 +31,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   onClose,
   onEdit,
   onClearHistory,
+  onChangeWallpaper,
   onOpenAvatar,
 }) => {
   const [confirmClear, setConfirmClear] = useState(false);
@@ -126,6 +131,65 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   </span>
                 </div>
               ))}
+            </div>
+          </div>
+        )}
+
+        {onChangeWallpaper && (
+          <div className="space-y-1.5">
+            <span className="text-xs font-medium text-zinc-500">
+              {t(lang, "wallpaper")}
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              <SmoothButton
+                type="button"
+                size="sm"
+                variant={!summary.conversation.wallpaper ? "primary" : "outline"}
+                onClick={() => onChangeWallpaper("")}
+              >
+                {t(lang, "wallpaperDefault")}
+              </SmoothButton>
+              {WALLPAPER_PRESETS.map((preset) => (
+                <SmoothButton
+                  key={preset}
+                  type="button"
+                  size="sm"
+                  variant={
+                    summary.conversation.wallpaper === preset
+                      ? "primary"
+                      : "outline"
+                  }
+                  onClick={() => onChangeWallpaper(preset)}
+                >
+                  {t(lang, wallpaperLabelKey(preset))}
+                </SmoothButton>
+              ))}
+              <SmoothButton
+                type="button"
+                size="sm"
+                variant={
+                  summary.conversation.wallpaper?.startsWith("media:")
+                    ? "primary"
+                    : "outline"
+                }
+                onClick={async () => {
+                  const file = await openFileDialog({
+                    multiple: false,
+                    filters: [
+                      {
+                        name: "Images",
+                        extensions: ["png", "jpg", "jpeg", "webp"],
+                      },
+                    ],
+                  });
+                  if (typeof file === "string") {
+                    const saved = await api.importMediaFile(file);
+                    await onChangeWallpaper(`media:${saved}`);
+                  }
+                }}
+              >
+                {t(lang, "wallpaperCustom")}
+              </SmoothButton>
             </div>
           </div>
         )}

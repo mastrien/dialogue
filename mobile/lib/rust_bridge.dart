@@ -106,11 +106,15 @@ class RustBridge {
     String? theme,
     String? language,
     String? deviceName,
+    String? wallpaper,
+    bool? showTicks,
   }) async {
     final data = await invoke('update_settings', {
       if (theme != null) 'theme': theme,
       if (language != null) 'language': language,
       if (deviceName != null) 'device_name': deviceName,
+      if (wallpaper != null) 'wallpaper': wallpaper,
+      if (showTicks != null) 'show_ticks': showTicks,
     });
     return AppSettings.fromJson(data as Map<String, dynamic>);
   }
@@ -243,6 +247,44 @@ class RustBridge {
 
   static Future<void> deleteMessage(String messageId) async {
     await invoke('delete_message', {'id': messageId});
+  }
+
+  static Future<void> setConversationFlags({
+    required String id,
+    bool? pinned,
+    bool? archived,
+    String? wallpaper,
+  }) async {
+    await invoke('set_conversation_flags', {
+      'id': id,
+      if (pinned != null) 'pinned': pinned,
+      if (archived != null) 'archived': archived,
+      if (wallpaper != null) 'wallpaper': wallpaper,
+    });
+  }
+
+  static Future<Message> toggleMessageReaction(
+      String messageId, String emoji) async {
+    final data = await invoke('toggle_message_reaction', {
+      'message_id': messageId,
+      'emoji': emoji,
+    });
+    return Message.fromJson(data as Map<String, dynamic>);
+  }
+
+  static Future<Message> setMessagePinned(String messageId, bool pinned) async {
+    final data = await invoke('set_message_pinned', {
+      'message_id': messageId,
+      'pinned': pinned,
+    });
+    return Message.fromJson(data as Map<String, dynamic>);
+  }
+
+  static Future<List<SearchMessageHit>> searchMessages(String query) async {
+    final list = (await invoke('search_messages', {'query': query})) as List<dynamic>;
+    return list
+        .map((e) => SearchMessageHit.fromJson(e as Map<String, dynamic>))
+        .toList();
   }
 
   static Future<PairedDevice> pairWithQrJson(String qrJson) async {

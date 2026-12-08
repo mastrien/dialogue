@@ -7,6 +7,7 @@ import 'package:share_plus/share_plus.dart';
 import '../i18n.dart';
 import '../models.dart';
 import '../rust_bridge.dart';
+import '../widgets/chat_wallpaper.dart';
 
 class SettingsScreen extends StatefulWidget {
   final AppSettings settings;
@@ -170,6 +171,54 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Text(tr(lang, 'save')),
               ),
             ],
+          ),
+          const SizedBox(height: 16),
+          Text(tr(lang, 'wallpaper'),
+              style: Theme.of(context).textTheme.labelLarge),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final preset in kWallpaperPresets)
+                ChoiceChip(
+                  label: Text(tr(lang, wallpaperLabelKey(preset))),
+                  selected: _settings.wallpaper == preset,
+                  onSelected: (_) async {
+                    final updated =
+                        await RustBridge.updateSettings(wallpaper: preset);
+                    setState(() => _settings = updated);
+                    widget.onSettingsChanged(updated);
+                  },
+                ),
+              ChoiceChip(
+                label: Text(tr(lang, 'wallpaperCustom')),
+                selected: _settings.wallpaper.startsWith('media:'),
+                onSelected: (_) async {
+                  final res =
+                      await FilePicker.platform.pickFiles(type: FileType.image);
+                  final path = res?.files.single.path;
+                  if (path == null) return;
+                  final saved = await RustBridge.importMediaFile(path);
+                  final updated = await RustBridge.updateSettings(
+                      wallpaper: 'media:$saved');
+                  if (!mounted) return;
+                  setState(() => _settings = updated);
+                  widget.onSettingsChanged(updated);
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(tr(lang, 'showTicks')),
+            value: _settings.showTicks,
+            onChanged: (v) async {
+              final updated = await RustBridge.updateSettings(showTicks: v);
+              setState(() => _settings = updated);
+              widget.onSettingsChanged(updated);
+            },
           ),
           const Divider(height: 32),
           Text(tr(lang, 'lanSync'),

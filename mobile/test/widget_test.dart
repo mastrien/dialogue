@@ -604,4 +604,126 @@ void main() {
     // Cleanup
     await RustBridge.deleteCharacter(c.id);
   });
+
+  testWidgets(
+      'HomeScreen supports Pin, Archive, and global message search jump',
+      (tester) async {
+    final elena = await RustBridge.createCharacter(
+      name: 'Elena',
+      description: '',
+      bubbleColor: '#EC4899',
+    );
+    final marcus = await RustBridge.createCharacter(
+      name: 'Marcus',
+      description: '',
+      bubbleColor: '#10B981',
+    );
+    final convs = await RustBridge.listConversations();
+    final elenaConv = convs.firstWhere((e) => e.character?.id == elena.id);
+    await RustBridge.sendMessage(
+      conversationId: elenaConv.conversation.id,
+      authorKind: 'character',
+      authorCharacterId: elena.id,
+      content: 'Secret banana recipe',
+    );
+
+    final settings = await RustBridge.getSettings();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          settings: settings,
+          onSettingsChanged: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Pin Elena
+    await tester.longPress(find.text('Elena'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pin chat'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.push_pin), findsOneWidget);
+
+    // Archive Marcus -> moves into Archived filter
+    await tester.longPress(find.text('Marcus'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Archive chat'));
+    await tester.pumpAndSettle();
+    expect(find.text('Marcus'), findsNothing);
+    expect(find.text('Archived (1)'), findsOneWidget);
+
+    await tester.tap(find.text('Archived (1)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Marcus'), findsOneWidget);
+
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+
+    // Global message search -> displays Messages section & jumps to ChatScreen
+    await tester.enterText(find.byType(TextField).first, 'banana');
+    await tester.pumpAndSettle();
+    expect(find.text('MESSAGES'), findsOneWidget);
+    await tester.tap(find.textContaining('Secret banana recipe').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Secret banana recipe'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1500));
+
+    await RustBridge.deleteCharacter(elena.id);
+    await RustBridge.deleteCharacter(marcus.id);
+  });
+
+  testWidgets(
+      'ChatScreen supports emoji reactions, pinned banner, wallpaper, and ticks',
+      (tester) async {
+    final nina = await RustBridge.createCharacter(
+      name: 'Nina',
+      description: '',
+      bubbleColor: '#8B5CF6',
+    );
+    final convs = await RustBridge.listConversations();
+    final summary = convs.firstWhere((e) => e.character?.id == nina.id);
+    await RustBridge.sendMessage(
+      conversationId: summary.conversation.id,
+      authorKind: 'user',
+      content: 'Hello Nina!',
+    );
+    final msgs = await RustBridge.listMessages(summary.conversation.id);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(
+          lang: 'en',
+          summary: summary,
+          characters: [nina],
+          initialMessages: msgs,
+          globalWallpaper: 'indigo',
+          showTicks: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Ticks visible for user message
+    expect(find.byIcon(Icons.done_all), findsOneWidget);
+
+    // React with ❤️
+    await tester.longPress(find.text('Hello Nina!'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('❤️').first);
+    await tester.pumpAndSettle();
+    expect(find.text('❤️'), findsOneWidget);
+
+    // Pin message -> top banner appears, then unpin removes it
+    await tester.longPress(find.text('Hello Nina!'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pin message'));
+    await tester.pumpAndSettle();
+    expect(find.text('Pinned message'), findsOneWidget);
+    await tester.tap(find.byTooltip('Unpin message'));
+    await tester.pumpAndSettle();
+    expect(find.text('Pinned message'), findsNothing);
+
+    await RustBridge.deleteCharacter(nina.id);
+  });
 }

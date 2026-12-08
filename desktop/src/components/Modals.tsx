@@ -14,6 +14,7 @@ import { api } from "@/api";
 import { t, type Language } from "@/i18n";
 import { SmoothAvatar, SmoothButton, SmoothModal } from "./smoothui/Primitives";
 import { AvatarCropModal } from "./AvatarCropModal";
+import { WALLPAPER_PRESETS, wallpaperLabelKey } from "@/lib/wallpaper";
 
 const BUBBLE_COLORS = [
   "#6366F1",
@@ -575,6 +576,70 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             {t(lang, "save")}
           </SmoothButton>
+        </div>
+
+        {/* Chat Wallpaper & Ticks */}
+        <div className="space-y-3 pt-1">
+          <div>
+            <label className="block text-xs font-medium text-zinc-500 mb-1.5">
+              {t(lang, "wallpaper")}
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {WALLPAPER_PRESETS.map((preset) => (
+                <SmoothButton
+                  key={preset}
+                  size="sm"
+                  variant={settings.wallpaper === preset ? "primary" : "outline"}
+                  onClick={async () =>
+                    onUpdateSettings(await api.updateSettings({ wallpaper: preset }))
+                  }
+                >
+                  {t(lang, wallpaperLabelKey(preset))}
+                </SmoothButton>
+              ))}
+              <SmoothButton
+                size="sm"
+                variant={
+                  settings.wallpaper.startsWith("media:") ? "primary" : "outline"
+                }
+                onClick={async () => {
+                  const file = await openFileDialog({
+                    multiple: false,
+                    filters: [
+                      {
+                        name: "Images",
+                        extensions: ["png", "jpg", "jpeg", "webp"],
+                      },
+                    ],
+                  });
+                  if (typeof file === "string") {
+                    const saved = await api.importMediaFile(file);
+                    onUpdateSettings(
+                      await api.updateSettings({ wallpaper: `media:${saved}` })
+                    );
+                  }
+                }}
+              >
+                {t(lang, "wallpaperCustom")}
+              </SmoothButton>
+            </div>
+          </div>
+
+          <label className="flex items-center justify-between gap-3 py-1 cursor-pointer select-none">
+            <span className="text-sm text-zinc-700 dark:text-zinc-200">
+              {t(lang, "showTicks")}
+            </span>
+            <input
+              type="checkbox"
+              checked={settings.show_ticks}
+              onChange={async (e) =>
+                onUpdateSettings(
+                  await api.updateSettings({ showTicks: e.target.checked })
+                )
+              }
+              className="w-4 h-4 rounded accent-indigo-600 cursor-pointer"
+            />
+          </label>
         </div>
 
         {/* LAN Sync & QR Code */}

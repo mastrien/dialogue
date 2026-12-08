@@ -74,6 +74,33 @@ struct UpdateSettingsArgs {
     theme: Option<String>,
     language: Option<String>,
     device_name: Option<String>,
+    wallpaper: Option<String>,
+    show_ticks: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct ConversationFlagsArgs {
+    id: String,
+    pinned: Option<bool>,
+    archived: Option<bool>,
+    wallpaper: Option<Option<String>>,
+}
+
+#[derive(Deserialize)]
+struct ToggleReactionArgs {
+    message_id: String,
+    emoji: String,
+}
+
+#[derive(Deserialize)]
+struct SetMessagePinnedArgs {
+    message_id: String,
+    pinned: bool,
+}
+
+#[derive(Deserialize)]
+struct QueryArgs {
+    query: String,
 }
 
 #[derive(Deserialize)]
@@ -159,9 +186,18 @@ fn dispatch(method: &str, args: &str) -> Result<serde_json::Value, String> {
             let a: UpdateSettingsArgs = serde_json::from_str(args).map_err(|e| e.to_string())?;
             with_db(|db| {
                 let s = db
-                    .update_settings(a.theme, a.language, a.device_name)
+                    .update_settings(a.theme, a.language, a.device_name, a.wallpaper, a.show_ticks)
                     .map_err(|e| e.to_string())?;
                 serde_json::to_value(s).map_err(|e| e.to_string())
+            })
+        }
+        "set_conversation_flags" => {
+            let a: ConversationFlagsArgs = serde_json::from_str(args).map_err(|e| e.to_string())?;
+            with_db(|db| {
+                let c = db
+                    .set_conversation_flags(&a.id, a.pinned, a.archived, a.wallpaper)
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_value(c).map_err(|e| e.to_string())
             })
         }
         "list_characters" => with_db(|db| {
@@ -242,6 +278,31 @@ fn dispatch(method: &str, args: &str) -> Result<serde_json::Value, String> {
             with_db(|db| {
                 db.delete_message(&a.id).map_err(|e| e.to_string())?;
                 Ok(serde_json::Value::Null)
+            })
+        }
+        "toggle_message_reaction" => {
+            let a: ToggleReactionArgs = serde_json::from_str(args).map_err(|e| e.to_string())?;
+            with_db(|db| {
+                let msg = db
+                    .toggle_message_reaction(&a.message_id, &a.emoji)
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_value(msg).map_err(|e| e.to_string())
+            })
+        }
+        "set_message_pinned" => {
+            let a: SetMessagePinnedArgs = serde_json::from_str(args).map_err(|e| e.to_string())?;
+            with_db(|db| {
+                let msg = db
+                    .set_message_pinned(&a.message_id, a.pinned)
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_value(msg).map_err(|e| e.to_string())
+            })
+        }
+        "search_messages" => {
+            let a: QueryArgs = serde_json::from_str(args).map_err(|e| e.to_string())?;
+            with_db(|db| {
+                let hits = db.search_messages(&a.query).map_err(|e| e.to_string())?;
+                serde_json::to_value(hits).map_err(|e| e.to_string())
             })
         }
         "create_qr_pairing_payload" => {

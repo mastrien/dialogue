@@ -9,7 +9,8 @@ use crate::error::{CoreError, CoreResult};
 use crate::models::{
     AppSettings, AuthorKind, Character, Conversation, ConversationKind, ConversationMember,
     ConversationSummary, CreateCharacterInput, CreateGroupInput, Message, PairedDevice,
-    SendMessageInput, SyncReport, SyncSnapshot, UpdateCharacterInput, UpdateGroupInput,
+    SearchMessageHit, SendMessageInput, SyncReport, SyncSnapshot, UpdateCharacterInput,
+    UpdateGroupInput,
 };
 
 #[derive(Clone)]
@@ -119,12 +120,36 @@ impl Database {
             ",
         )?;
 
+        Self::ensure_column(&conn, "conversations", "pinned_at", "INTEGER")?;
+        Self::ensure_column(&conn, "conversations", "archived_at", "INTEGER")?;
+        Self::ensure_column(&conn, "conversations", "wallpaper", "TEXT")?;
+        Self::ensure_column(&conn, "messages", "pinned_at", "INTEGER")?;
+        Self::ensure_column(&conn, "messages", "reactions", "TEXT NOT NULL DEFAULT '[]'")?;
+
         Self::ensure_setting(&conn, "theme", "dark")?;
         Self::ensure_setting(&conn, "language", "en")?;
         let default_device_id = Uuid::new_v4().to_string();
         Self::ensure_setting(&conn, "device_id", &default_device_id)?;
         Self::ensure_setting(&conn, "device_name", "Dialogue Device")?;
+        Self::ensure_setting(&conn, "wallpaper", "none")?;
+        Self::ensure_setting(&conn, "show_ticks", "0")?;
 
+        Ok(())
+    }
+
+    fn ensure_column(conn: &Connection, table: &str, col: &str, col_def: &str) -> CoreResult<()> {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", table))?;
+        let exists = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?
+            .iter()
+            .any(|name| name == col);
+        if !exists {
+            conn.execute(
+                &format!("ALTER TABLE {} ADD COLUMN {} {}", table, col, col_def),
+                [],
+            )?;
+        }
         Ok(())
     }
 
@@ -152,6 +177,11 @@ impl Database {
             language: Self::get_setting_inner(&conn, "language")?,
             device_id: Self::get_setting_inner(&conn, "device_id")?,
             device_name: Self::get_setting_inner(&conn, "device_name")?,
+            wallpaper: Self::get_setting_inner(&conn, "wallpaper")
+                .unwrap_or_else(|_| "none".to_string()),
+            show_ticks: Self::get_setting_inner(&conn, "show_ticks")
+                .map(|v| v == "1" || v == "true")
+                .unwrap_or(false),
         })
     }
 
@@ -160,6 +190,8 @@ impl Database {
         theme: Option<String>,
         language: Option<String>,
         device_name: Option<String>,
+        wallpaper: Option<String>,
+        show_ticks: Option<bool>,
     ) -> CoreResult<AppSettings> {
         let conn = self.conn.lock().unwrap();
         if let Some(t) = theme {
@@ -188,6 +220,18 @@ impl Database {
             conn.execute(
                 "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('device_name', ?1)",
                 params![trimmed],
+            )?;
+        }
+        if let Some(wp) = wallpaper {
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('wallpaper', ?1)",
+                params![wp],
+            )?;
+        }
+        if let Some(ticks) = show_ticks {
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('show_ticks', ?1)",
+                params![if ticks { "1" } else { "0" }],
             )?;
         }
         drop(conn);
@@ -510,7 +554,7 @@ impl Database {
     pub fn list_conversations(&self) -> CoreResult<Vec<ConversationSummary>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, kind, direct_character_id, name, description, avatar_path, created_at, updated_at, deleted_at
+            "SELECT id, kind, direct_character_id, name, description, avatar_path, pinned_at, archived_at, wallpaper, created_at, updated_at, deleted_at
              FROM conversations WHERE deleted_at IS NULL",
         )?;
         let convs = stmt
@@ -523,12 +567,66 @@ impl Database {
         }
 
         summaries.sort_by(|a, b| {
-            let ta = a.last_message.as_ref().map(|m| m.created_at).unwrap_or(a.conversation.updated_at);
-            let tb = b.last_message.as_ref().map(|m| m.created_at).unwrap_or(b.conversation.updated_at);
-            tb.cmp(&ta)
+            let pa = a.conversation.pinned_at.is_some();
+            let pb = b.conversation.pinned_at.is_some();
+            pb.cmp(&pa)
+                .then_with(|| b.conversation.pinned_at.cmp(&a.conversation.pinned_at))
+                .then_with(|| {
+                    let ta = a
+                        .last_message
+                        .as_ref()
+                        .map(|m| m.created_at)
+                        .unwrap_or(a.conversation.updated_at);
+                    let tb = b
+                        .last_message
+                        .as_ref()
+                        .map(|m| m.created_at)
+                        .unwrap_or(b.conversation.updated_at);
+                    tb.cmp(&ta)
+                })
         });
 
         Ok(summaries)
+    }
+
+    pub fn set_conversation_flags(
+        &self,
+        conversation_id: &str,
+        pinned: Option<bool>,
+        archived: Option<bool>,
+        wallpaper: Option<Option<String>>,
+    ) -> CoreResult<ConversationSummary> {
+        let now = now_ms();
+        let conn = self.conn.lock().unwrap();
+        let mut conv = Self::get_conversation_inner(&conn, conversation_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("conversation {}", conversation_id)))?;
+
+        if let Some(p) = pinned {
+            conv.pinned_at = if p { Some(now) } else { None };
+        }
+        if let Some(a) = archived {
+            conv.archived_at = if a { Some(now) } else { None };
+        }
+        if let Some(w) = wallpaper {
+            conv.wallpaper = w.and_then(|s| if s.trim().is_empty() { None } else { Some(s) });
+        }
+        conv.updated_at = now;
+
+        conn.execute(
+            "UPDATE conversations SET pinned_at = ?1, archived_at = ?2, wallpaper = ?3, updated_at = ?4
+             WHERE id = ?5 AND deleted_at IS NULL",
+            params![
+                conv.pinned_at,
+                conv.archived_at,
+                conv.wallpaper,
+                conv.updated_at,
+                conv.id
+            ],
+        )?;
+        drop(conn);
+
+        self.get_conversation_summary(conversation_id)?
+            .ok_or_else(|| CoreError::NotFound(conversation_id.to_string()))
     }
 
     pub fn get_conversation_summary(&self, id: &str) -> CoreResult<Option<ConversationSummary>> {
@@ -559,7 +657,7 @@ impl Database {
         let last_message = conn
             .query_row(
                 "SELECT id, conversation_id, author_kind, author_character_id, author_name_snapshot,
-                        content, reply_to_message_id, created_at, updated_at, edited_at, deleted_at
+                        content, reply_to_message_id, pinned_at, reactions, created_at, updated_at, edited_at, deleted_at
                  FROM messages
                  WHERE conversation_id = ?1 AND deleted_at IS NULL
                  ORDER BY created_at DESC LIMIT 1",
@@ -578,7 +676,7 @@ impl Database {
 
     fn get_conversation_inner(conn: &Connection, id: &str) -> CoreResult<Option<Conversation>> {
         conn.query_row(
-            "SELECT id, kind, direct_character_id, name, description, avatar_path, created_at, updated_at, deleted_at
+            "SELECT id, kind, direct_character_id, name, description, avatar_path, pinned_at, archived_at, wallpaper, created_at, updated_at, deleted_at
              FROM conversations WHERE id = ?1 AND deleted_at IS NULL",
             params![id],
             Self::row_to_conversation,
@@ -597,9 +695,12 @@ impl Database {
             name: row.get(3)?,
             description: row.get(4)?,
             avatar_path: row.get(5)?,
-            created_at: row.get(6)?,
-            updated_at: row.get(7)?,
-            deleted_at: row.get(8)?,
+            pinned_at: row.get(6)?,
+            archived_at: row.get(7)?,
+            wallpaper: row.get(8)?,
+            created_at: row.get(9)?,
+            updated_at: row.get(10)?,
+            deleted_at: row.get(11)?,
         })
     }
 
@@ -664,6 +765,8 @@ impl Database {
             author_name_snapshot,
             content,
             reply_to_message_id: input.reply_to_message_id,
+            pinned_at: None,
+            reactions: Vec::new(),
             created_at: now,
             updated_at: now,
             edited_at: None,
@@ -689,12 +792,93 @@ impl Database {
 
         conn.query_row(
             "SELECT id, conversation_id, author_kind, author_character_id, author_name_snapshot,
-                    content, reply_to_message_id, created_at, updated_at, edited_at, deleted_at
+                    content, reply_to_message_id, pinned_at, reactions, created_at, updated_at, edited_at, deleted_at
              FROM messages WHERE id = ?1",
             params![message_id],
             Self::row_to_message,
         )
         .map_err(CoreError::Db)
+    }
+
+    pub fn toggle_message_reaction(&self, message_id: &str, emoji: &str) -> CoreResult<Message> {
+        let now = now_ms();
+        let conn = self.conn.lock().unwrap();
+        let mut msg = conn
+            .query_row(
+                "SELECT id, conversation_id, author_kind, author_character_id, author_name_snapshot,
+                        content, reply_to_message_id, pinned_at, reactions, created_at, updated_at, edited_at, deleted_at
+                 FROM messages WHERE id = ?1 AND deleted_at IS NULL",
+                params![message_id],
+                Self::row_to_message,
+            )
+            .optional()?
+            .ok_or_else(|| CoreError::NotFound(format!("message {}", message_id)))?;
+
+        if let Some(pos) = msg.reactions.iter().position(|r| r == emoji) {
+            msg.reactions.remove(pos);
+        } else {
+            msg.reactions.push(emoji.to_string());
+        }
+        msg.updated_at = now;
+        let json = serde_json::to_string(&msg.reactions).unwrap_or_else(|_| "[]".to_string());
+        conn.execute(
+            "UPDATE messages SET reactions = ?1, updated_at = ?2 WHERE id = ?3",
+            params![json, now, message_id],
+        )?;
+        Ok(msg)
+    }
+
+    pub fn set_message_pinned(&self, message_id: &str, pinned: bool) -> CoreResult<Message> {
+        let now = now_ms();
+        let pinned_at = if pinned { Some(now) } else { None };
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute(
+            "UPDATE messages SET pinned_at = ?1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL",
+            params![pinned_at, now, message_id],
+        )?;
+        if affected == 0 {
+            return Err(CoreError::NotFound(format!("message {}", message_id)));
+        }
+        conn.query_row(
+            "SELECT id, conversation_id, author_kind, author_character_id, author_name_snapshot,
+                    content, reply_to_message_id, pinned_at, reactions, created_at, updated_at, edited_at, deleted_at
+             FROM messages WHERE id = ?1",
+            params![message_id],
+            Self::row_to_message,
+        )
+        .map_err(CoreError::Db)
+    }
+
+    pub fn search_messages(&self, query: &str) -> CoreResult<Vec<SearchMessageHit>> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT m.id, m.conversation_id, m.author_kind, m.author_character_id, m.author_name_snapshot,
+                    m.content, m.reply_to_message_id, m.pinned_at, m.reactions, m.created_at, m.updated_at, m.edited_at, m.deleted_at,
+                    CASE WHEN c.kind = 'direct' THEN COALESCE(ch.name, '') ELSE c.name END AS conv_title
+             FROM messages m
+             JOIN conversations c ON c.id = m.conversation_id
+             LEFT JOIN characters ch ON ch.id = c.direct_character_id
+             WHERE m.deleted_at IS NULL
+               AND c.deleted_at IS NULL
+               AND lower(m.content) LIKE '%' || ?1 || '%'
+             ORDER BY m.created_at DESC
+             LIMIT 50",
+        )?;
+        let rows = stmt.query_map(params![q], |row| {
+            let msg = Self::row_to_message(row)?;
+            let conv_id = msg.conversation_id.clone();
+            let title: String = row.get(13)?;
+            Ok(SearchMessageHit {
+                message: msg,
+                conversation_id: conv_id,
+                conversation_title: title,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn delete_message(&self, message_id: &str) -> CoreResult<()> {
@@ -714,7 +898,7 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, conversation_id, author_kind, author_character_id, author_name_snapshot,
-                    content, reply_to_message_id, created_at, updated_at, edited_at, deleted_at
+                    content, reply_to_message_id, pinned_at, reactions, created_at, updated_at, edited_at, deleted_at
              FROM messages
              WHERE conversation_id = ?1 AND deleted_at IS NULL
              ORDER BY created_at ASC",
@@ -726,6 +910,8 @@ impl Database {
     fn row_to_message(row: &rusqlite::Row) -> rusqlite::Result<Message> {
         let kind_str: String = row.get(2)?;
         let author_kind = AuthorKind::from_str(&kind_str).unwrap_or(AuthorKind::User);
+        let reactions_raw: String = row.get(8)?;
+        let reactions: Vec<String> = serde_json::from_str(&reactions_raw).unwrap_or_default();
         Ok(Message {
             id: row.get(0)?,
             conversation_id: row.get(1)?,
@@ -734,10 +920,12 @@ impl Database {
             author_name_snapshot: row.get(4)?,
             content: row.get(5)?,
             reply_to_message_id: row.get(6)?,
-            created_at: row.get(7)?,
-            updated_at: row.get(8)?,
-            edited_at: row.get(9)?,
-            deleted_at: row.get(10)?,
+            pinned_at: row.get(7)?,
+            reactions,
+            created_at: row.get(9)?,
+            updated_at: row.get(10)?,
+            edited_at: row.get(11)?,
+            deleted_at: row.get(12)?,
         })
     }
 
@@ -830,7 +1018,7 @@ impl Database {
 
         let conversations = {
             let mut stmt = conn.prepare(
-                "SELECT id, kind, direct_character_id, name, description, avatar_path, created_at, updated_at, deleted_at
+                "SELECT id, kind, direct_character_id, name, description, avatar_path, pinned_at, archived_at, wallpaper, created_at, updated_at, deleted_at
                  FROM conversations WHERE updated_at >= ?1",
             )?;
             let rows = stmt.query_map(params![since_ts], Self::row_to_conversation)?;
@@ -857,7 +1045,7 @@ impl Database {
         let messages = {
             let mut stmt = conn.prepare(
                 "SELECT id, conversation_id, author_kind, author_character_id, author_name_snapshot,
-                        content, reply_to_message_id, created_at, updated_at, edited_at, deleted_at
+                        content, reply_to_message_id, pinned_at, reactions, created_at, updated_at, edited_at, deleted_at
                  FROM messages WHERE updated_at >= ?1",
             )?;
             let rows = stmt.query_map(params![since_ts], Self::row_to_message)?;
@@ -919,8 +1107,8 @@ impl Database {
             if existing_updated.map_or(true, |ts| conv.updated_at > ts) {
                 tx.execute(
                     "INSERT OR REPLACE INTO conversations
-                     (id, kind, direct_character_id, name, description, avatar_path, created_at, updated_at, deleted_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                     (id, kind, direct_character_id, name, description, avatar_path, pinned_at, archived_at, wallpaper, created_at, updated_at, deleted_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![
                         conv.id,
                         conv.kind.as_str(),
@@ -928,6 +1116,9 @@ impl Database {
                         conv.name,
                         conv.description,
                         conv.avatar_path,
+                        conv.pinned_at,
+                        conv.archived_at,
+                        conv.wallpaper,
                         conv.created_at,
                         conv.updated_at,
                         conv.deleted_at
@@ -973,11 +1164,13 @@ impl Database {
                 )
                 .optional()?;
             if existing_updated.map_or(true, |ts| msg.updated_at > ts) {
+                let reactions_json =
+                    serde_json::to_string(&msg.reactions).unwrap_or_else(|_| "[]".to_string());
                 tx.execute(
                     "INSERT OR REPLACE INTO messages
                      (id, conversation_id, author_kind, author_character_id, author_name_snapshot,
-                      content, reply_to_message_id, created_at, updated_at, edited_at, deleted_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                      content, reply_to_message_id, pinned_at, reactions, created_at, updated_at, edited_at, deleted_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                     params![
                         msg.id,
                         msg.conversation_id,
@@ -986,6 +1179,8 @@ impl Database {
                         msg.author_name_snapshot,
                         msg.content,
                         msg.reply_to_message_id,
+                        msg.pinned_at,
+                        reactions_json,
                         msg.created_at,
                         msg.updated_at,
                         msg.edited_at,

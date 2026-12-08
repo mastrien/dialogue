@@ -22,10 +22,16 @@ export function App() {
     language: "en",
     device_id: "",
     device_name: "Dialogue Desktop",
+    wallpaper: "none",
+    show_ticks: false,
   });
   const [characters, setCharacters] = useState<Character[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
+  const [jumpToMessage, setJumpToMessage] = useState<{
+    id: string;
+    nonce: number;
+  } | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
 
   const [charModalOpen, setCharModalOpen] = useState(false);
@@ -130,7 +136,22 @@ export function App() {
         conversations={conversations}
         selectedId={selectedConvId}
         drafts={drafts}
-        onSelect={setSelectedConvId}
+        onSelect={(id) => {
+          setJumpToMessage(null);
+          setSelectedConvId(id);
+        }}
+        onSelectMessageHit={(convId, msgId) => {
+          setJumpToMessage({ id: msgId, nonce: Date.now() });
+          setSelectedConvId(convId);
+        }}
+        onTogglePin={async (id, pinned) => {
+          await api.setConversationFlags({ id, pinned });
+          await refreshAll();
+        }}
+        onToggleArchive={async (id, archived) => {
+          await api.setConversationFlags({ id, archived });
+          await refreshAll();
+        }}
         onNewCharacter={() => {
           setEditingChar(null);
           setCharModalOpen(true);
@@ -148,6 +169,10 @@ export function App() {
           summary={selectedSummary}
           characters={characters}
           messages={messages}
+          isDark={settings.theme === "dark"}
+          globalWallpaper={settings.wallpaper}
+          showTicks={settings.show_ticks}
+          jumpToMessage={jumpToMessage}
           draft={drafts[selectedSummary.conversation.id] ?? ""}
           onDraftChange={(val) =>
             handleDraftChange(selectedSummary.conversation.id, val)
@@ -173,6 +198,21 @@ export function App() {
           }}
           onDeleteMessage={async (messageId) => {
             await api.deleteMessage(messageId);
+            await refreshAll();
+          }}
+          onToggleReaction={async (messageId, emoji) => {
+            await api.toggleMessageReaction(messageId, emoji);
+            await refreshAll();
+          }}
+          onTogglePinMessage={async (messageId, pinned) => {
+            await api.setMessagePinned(messageId, pinned);
+            await refreshAll();
+          }}
+          onChangeWallpaper={async (wallpaper) => {
+            await api.setConversationFlags({
+              id: selectedSummary.conversation.id,
+              wallpaper,
+            });
             await refreshAll();
           }}
           onEditHeader={() => {

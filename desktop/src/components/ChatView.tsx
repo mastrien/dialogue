@@ -4,11 +4,14 @@ import {
   ArrowDown,
   ArrowLeftRight,
   Check,
+  CheckCheck,
   CheckSquare,
   ChevronDown,
   ChevronUp,
   Copy,
   Pencil,
+  Pin,
+  PinOff,
   Reply,
   Search,
   Send,
@@ -28,8 +31,11 @@ import {
 import { cn } from "@/lib/utils";
 import { api } from "@/api";
 import { renderFormattedMessage } from "@/lib/formatMessage";
+import { getWallpaperStyle } from "@/lib/wallpaper";
 import { AvatarLightbox } from "./AvatarLightbox";
 import { ProfileModal } from "./ProfileModal";
+
+const REACTION_EMOJIS = ["❤️", "😂", "👍", "🔥", "😮", "😢"];
 
 const QUICK_EMOJIS = [
   "😀", "😂", "😅", "😊", "😍", "🥰", "😎", "🤔",
@@ -52,9 +58,16 @@ interface ChatViewProps {
   }) => Promise<void>;
   onEditMessage: (messageId: string, newContent: string) => Promise<void>;
   onDeleteMessage: (messageId: string) => Promise<void>;
+  onToggleReaction: (messageId: string, emoji: string) => Promise<void>;
+  onTogglePinMessage: (messageId: string, pinned: boolean) => Promise<void>;
+  onChangeWallpaper: (wallpaper: string) => Promise<void>;
   onEditHeader: () => void;
   draft: string;
   onDraftChange: (text: string) => void;
+  isDark?: boolean;
+  globalWallpaper?: string;
+  showTicks?: boolean;
+  jumpToMessage?: { id: string; nonce: number } | null;
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
@@ -65,9 +78,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSendMessage,
   onEditMessage,
   onDeleteMessage,
+  onToggleReaction,
+  onTogglePinMessage,
+  onChangeWallpaper,
   onEditHeader,
   draft,
   onDraftChange,
+  isDark = true,
+  globalWallpaper = "none",
+  showTicks = false,
+  jumpToMessage,
 }) => {
   const isDirect = summary.conversation.kind === "direct";
   const [text, setText] = useState(draft);
@@ -79,6 +99,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [editingMsg, setEditingMsg] = useState<Message | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [pinnedIdx, setPinnedIdx] = useState(0);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [authorMenuOpen, setAuthorMenuOpen] = useState(false);
@@ -113,6 +134,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const needsInstantScrollRef = useRef(true);
+  const handledJumpNonceRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
@@ -132,6 +154,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setEditingMsg(null);
     setText(draft);
     setHighlightedMsgId(null);
+    setPinnedIdx(0);
     setShowScrollBottom(false);
     setEmojiOpen(false);
     setAuthorMenuOpen(false);
@@ -150,6 +173,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [summary.conversation.id]);
 
   useEffect(() => {
+    if (
+      jumpToMessage &&
+      jumpToMessage.nonce !== handledJumpNonceRef.current &&
+      messages.some((m) => m.id === jumpToMessage.id)
+    ) {
+      handledJumpNonceRef.current = jumpToMessage.nonce;
+      needsInstantScrollRef.current = false;
+      window.requestAnimationFrame(() => scrollToMessage(jumpToMessage.id));
+      return;
+    }
     if (needsInstantScrollRef.current) {
       const container = scrollContainerRef.current;
       if (
@@ -163,7 +196,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return;
     }
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, summary.conversation.id]);
+  }, [messages, summary.conversation.id, jumpToMessage]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -608,8 +641,58 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       )}
 
+      {(() => {
+        const pinnedMessages = messages
+          .filter((m) => m.pinned_at != null)
+          .sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0));
+        if (pinnedMessages.length === 0) return null;
+        const safePinnedIdx = pinnedIdx % pinnedMessages.length;
+        const activePinned = pinnedMessages[safePinnedIdx];
+        return (
+          <div className="px-4 py-2 border-b border-zinc-200 dark:border-zinc-800/80 bg-indigo-50/80 dark:bg-indigo-950/30 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                scrollToMessage(activePinned.id);
+                if (pinnedMessages.length > 1) {
+                  setPinnedIdx((i) => (i + 1) % pinnedMessages.length);
+                }
+              }}
+              className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer hover:opacity-85 transition-opacity"
+            >
+              <Pin className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 block">
+                  {t(lang, "pinnedMessage")}
+                  {pinnedMessages.length > 1
+                    ? ` (${safePinnedIdx + 1}/${pinnedMessages.length})`
+                    : ""}
+                </span>
+                <span className="text-xs text-zinc-700 dark:text-zinc-300 truncate block">
+                  {activePinned.content}
+                </span>
+              </div>
+            </button>
+            <button
+              type="button"
+              title={t(lang, "unpinMessage")}
+              onClick={() => onTogglePinMessage(activePinned.id, false)}
+              className="p-1 rounded hover:bg-indigo-200/60 dark:hover:bg-indigo-900/50 text-zinc-500 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        );
+      })()}
+
       {/* Messages */}
-      <div className="relative flex-1 min-h-0 flex flex-col">
+      <div
+        style={getWallpaperStyle(
+          summary.conversation.wallpaper || globalWallpaper,
+          isDark
+        )}
+        className="relative flex-1 min-h-0 flex flex-col"
+      >
         <div
           ref={scrollContainerRef}
           onScroll={(e) => {
@@ -806,8 +889,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     onContextMenu={(e) => {
                       e.preventDefault();
                       setContextMenu({
-                        x: Math.min(e.clientX, window.innerWidth - 180),
-                        y: Math.min(e.clientY, window.innerHeight - 170),
+                        x: Math.min(e.clientX, window.innerWidth - 210),
+                        y: Math.min(e.clientY, window.innerHeight - 260),
                         msg,
                       });
                     }}
@@ -856,8 +939,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           )}
                         </span>
                         <span className="text-[10px] opacity-70 shrink-0 leading-none pb-0.5 flex items-center gap-1">
+                          {msg.pinned_at != null && <Pin className="w-2.5 h-2.5" />}
                           {msg.edited_at && <span>{t(lang, "edited")}</span>}
                           <span>{formatTime(msg.created_at)}</span>
+                          {showTicks && isUser && (
+                            <CheckCheck className="w-3 h-3 text-sky-200 shrink-0" />
+                          )}
                         </span>
                       </div>
                     ) : (
@@ -868,8 +955,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           )}
                         </p>
                         <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] opacity-70">
+                          {msg.pinned_at != null && <Pin className="w-2.5 h-2.5" />}
                           {msg.edited_at && <span>{t(lang, "edited")}</span>}
                           <span>{formatTime(msg.created_at)}</span>
+                          {showTicks && isUser && (
+                            <CheckCheck className="w-3 h-3 text-sky-200 shrink-0" />
+                          )}
                         </div>
                       </>
                     )}
@@ -877,6 +968,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                   {!isUser && renderMessageActions(msg)}
                 </div>
+                {msg.reactions && msg.reactions.length > 0 && (
+                  <div
+                    className={cn(
+                      "flex flex-wrap gap-1 mt-1",
+                      !isDirect && !isUser && "pl-10"
+                    )}
+                  >
+                    {msg.reactions.map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => onToggleReaction(msg.id, emoji)}
+                        className="px-1.5 py-0.5 rounded-full text-xs bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200 dark:border-zinc-700/80 hover:border-indigo-500/50 transition-colors cursor-pointer"
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                )}
                   </div>
               </motion.div>
               </React.Fragment>
@@ -1163,8 +1273,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <div
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-44 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl py-1 text-sm"
+          className="fixed z-50 w-52 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl py-1 text-sm"
         >
+          <div className="px-2 py-1.5 flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800">
+            {REACTION_EMOJIS.map((emoji) => {
+              const active = contextMenu.msg.reactions?.includes(emoji);
+              return (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => {
+                    const id = contextMenu.msg.id;
+                    setContextMenu(null);
+                    onToggleReaction(id, emoji);
+                  }}
+                  className={cn(
+                    "w-7 h-7 rounded-lg text-base flex items-center justify-center transition-colors cursor-pointer",
+                    active
+                      ? "bg-indigo-500/20 ring-1 ring-indigo-500/50"
+                      : "hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  )}
+                >
+                  {emoji}
+                </button>
+              );
+            })}
+          </div>
           <button
             type="button"
             onClick={() => {
@@ -1206,6 +1340,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onClick={() => {
               const m = contextMenu.msg;
               setContextMenu(null);
+              onTogglePinMessage(m.id, m.pinned_at == null);
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+          >
+            {contextMenu.msg.pinned_at != null ? (
+              <PinOff className="w-4 h-4" />
+            ) : (
+              <Pin className="w-4 h-4" />
+            )}
+            {t(lang, contextMenu.msg.pinned_at != null ? "unpinMessage" : "pinMessage")}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const m = contextMenu.msg;
+              setContextMenu(null);
               toggleSelectMessage(m.id);
             }}
             className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
@@ -1235,6 +1385,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         characters={characters}
         onClose={() => setProfileOpen(false)}
         onEdit={onEditHeader}
+        onChangeWallpaper={onChangeWallpaper}
         onClearHistory={async () => {
           for (const m of messages) {
             await onDeleteMessage(m.id);

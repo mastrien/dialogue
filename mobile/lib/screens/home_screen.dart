@@ -29,6 +29,8 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   List<Character> _characters = [];
   List<ConversationSummary> _conversations = [];
+  List<SearchMessageHit> _messageHits = [];
+  int _searchSeq = 0;
   String _search = '';
   String _filter = 'all';
   Timer? _syncTimer;
@@ -62,6 +64,26 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     _syncTimer?.cancel();
     super.dispose();
+  }
+
+  Future<void> _onSearchChanged(String v) async {
+    setState(() => _search = v);
+    final trimmed = v.trim();
+    final seq = ++_searchSeq;
+    if (trimmed.isEmpty) {
+      setState(() => _messageHits = []);
+      return;
+    }
+    try {
+      final hits = await RustBridge.searchMessages(trimmed);
+      if (mounted && seq == _searchSeq) {
+        setState(() => _messageHits = hits);
+      }
+    } catch (_) {
+      if (mounted && seq == _searchSeq) {
+        setState(() => _messageHits = []);
+      }
+    }
   }
 
   Future<void> _refresh() async {
@@ -165,12 +187,66 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _showConversationMenu(ConversationSummary item) {
+    final lang = widget.settings.language;
+    final isPinned = item.conversation.pinnedAt != null;
+    final isArchived = item.conversation.archivedAt != null;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(
+                  isPinned ? Icons.push_pin_outlined : Icons.push_pin),
+              title: Text(tr(lang, isPinned ? 'unpin' : 'pin')),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await RustBridge.setConversationFlags(
+                  id: item.conversation.id,
+                  pinned: !isPinned,
+                );
+                await _refresh();
+              },
+            ),
+            ListTile(
+              leading: Icon(isArchived
+                  ? Icons.unarchive_outlined
+                  : Icons.archive_outlined),
+              title: Text(tr(lang, isArchived ? 'unarchive' : 'archive')),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await RustBridge.setConversationFlags(
+                  id: item.conversation.id,
+                  archived: !isArchived,
+                );
+                await _refresh();
+              },
+            ),
+          ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final lang = widget.settings.language;
+    final archivedCount =
+        _conversations.where((c) => c.conversation.archivedAt != null).length;
     final filtered = _conversations.where((c) {
-      if (_filter != 'all' && c.conversation.kind != _filter) {
-        return false;
+      final isArchived = c.conversation.archivedAt != null;
+      if (_filter == 'archived') {
+        if (!isArchived) return false;
+      } else {
+        if (isArchived) return false;
+        if (_filter != 'all' && c.conversation.kind != _filter) {
+          return false;
+        }
       }
       final title = c.conversation.kind == 'direct'
           ? (c.character?.name ?? '')
@@ -234,7 +310,7 @@ class _HomeScreenState extends State<HomeScreen> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
             child: TextField(
-              onChanged: (v) => setState(() => _search = v),
+              onChanged: _onSearchChanged,
               decoration: InputDecoration(
                 hintText: tr(lang, 'searchPlaceholder'),
                 prefixIcon: const Icon(Icons.search, size: 20),
@@ -249,31 +325,43 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: Row(
-              children: [
-                for (final entry in [
-                  ('all', tr(lang, 'filterAll')),
-                  ('direct', tr(lang, 'filterDirect')),
-                  ('group', tr(lang, 'filterGroups')),
-                ]) ...[
-                  ChoiceChip(
-                    label: Text(entry.$2),
-                    selected: _filter == entry.$1,
-                    visualDensity: VisualDensity.compact,
-                    onSelected: (_) => setState(() => _filter = entry.$1),
-                  ),
-                  const SizedBox(width: 6),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final entry in [
+                    ('all', tr(lang, 'filterAll')),
+                    ('direct', tr(lang, 'filterDirect')),
+                    ('group', tr(lang, 'filterGroups')),
+                    if (archivedCount > 0 || _filter == 'archived')
+                      (
+                        'archived',
+                        archivedCount > 0
+                            ? '${tr(lang, 'archived')} ($archivedCount)'
+                            : tr(lang, 'archived')
+                      ),
+                  ]) ...[
+                    ChoiceChip(
+                      label: Text(entry.$2),
+                      selected: _filter == entry.$1,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) => setState(() => _filter = entry.$1),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
           Expanded(
-            child: filtered.isEmpty
+            child: filtered.isEmpty && _messageHits.isEmpty
                 ? Center(
                     child: Padding(
                       padding: const EdgeInsets.all(32),
                       child: Text(
-                        tr(lang, 'noConversations'),
+                        _search.trim().isNotEmpty
+                            ? tr(lang, 'noResults')
+                            : tr(lang, 'noConversations'),
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                               color: Colors.grey,
@@ -283,98 +371,183 @@ class _HomeScreenState extends State<HomeScreen> {
                   )
                 : RefreshIndicator(
                     onRefresh: _refresh,
-                    child: ListView.builder(
-                      itemCount: filtered.length,
-                      itemBuilder: (context, idx) {
-                        final item = filtered[idx];
-                        final isDirect = item.conversation.kind == 'direct';
-                        final title = isDirect
-                            ? (item.character?.name ?? '?')
-                            : item.conversation.name;
-                        final avatar = isDirect
-                            ? item.character?.avatarPath
-                            : item.conversation.avatarPath;
-                        final color = isDirect
-                            ? (item.character?.bubbleColor ?? '#6366F1')
-                            : '#10B981';
-
-                        return ListTile(
-                          leading: SmoothAvatar(
-                            name: title,
-                            avatarPath: avatar,
-                            colorHex: color,
-                          ),
-                          title: Text(title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w600)),
-                          subtitle: () {
-                            final draftText =
-                                DraftStore.get(item.conversation.id).trim();
-                            if (draftText.isNotEmpty) {
-                              return Text.rich(
-                                TextSpan(
-                                  children: [
+                    child: ListView(
+                      children: [
+                        for (final item in filtered) ...[
+                          () {
+                            final isDirect = item.conversation.kind == 'direct';
+                            final title = isDirect
+                                ? (item.character?.name ?? '?')
+                                : item.conversation.name;
+                            final avatar = isDirect
+                                ? item.character?.avatarPath
+                                : item.conversation.avatarPath;
+                            final color = isDirect
+                                ? (item.character?.bubbleColor ?? '#6366F1')
+                                : '#10B981';
+                            return ListTile(
+                              leading: SmoothAvatar(
+                                name: title,
+                                avatarPath: avatar,
+                                colorHex: color,
+                              ),
+                              title: Text(title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w600)),
+                              subtitle: () {
+                                final draftText =
+                                    DraftStore.get(item.conversation.id).trim();
+                                if (draftText.isNotEmpty) {
+                                  return Text.rich(
                                     TextSpan(
-                                      text: '${tr(lang, 'draft')}: ',
-                                      style: TextStyle(
+                                      children: [
+                                        TextSpan(
+                                          text: '${tr(lang, 'draft')}: ',
+                                          style: TextStyle(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .error,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        TextSpan(text: draftText),
+                                      ],
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  );
+                                }
+                                final last = item.lastMessage;
+                                if (last == null) {
+                                  return Text(
+                                    tr(lang, 'noMessagesYet'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  );
+                                }
+                                final prefix = last.authorKind == 'user'
+                                    ? tr(lang, 'you')
+                                    : (last.authorNameSnapshot.isNotEmpty
+                                        ? last.authorNameSnapshot
+                                        : (item.character?.name ?? ''));
+                                return Text(
+                                  prefix.isNotEmpty
+                                      ? '$prefix: ${last.content}'
+                                      : last.content,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                );
+                              }(),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (item.conversation.pinnedAt != null)
+                                    Padding(
+                                      padding: const EdgeInsets.only(right: 4),
+                                      child: Icon(
+                                        Icons.push_pin,
+                                        size: 14,
                                         color: Theme.of(context)
                                             .colorScheme
-                                            .error,
-                                        fontWeight: FontWeight.w600,
+                                            .primary,
                                       ),
                                     ),
-                                    TextSpan(text: draftText),
-                                  ],
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              );
-                            }
-                            final last = item.lastMessage;
-                            if (last == null) {
-                              return Text(
-                                tr(lang, 'noMessagesYet'),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              );
-                            }
-                            final prefix = last.authorKind == 'user'
-                                ? tr(lang, 'you')
-                                : (last.authorNameSnapshot.isNotEmpty
-                                    ? last.authorNameSnapshot
-                                    : (item.character?.name ?? ''));
-                            return Text(
-                              prefix.isNotEmpty
-                                  ? '$prefix: ${last.content}'
-                                  : last.content,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                                  Text(
+                                    _formatSmartListDate(
+                                        item.lastMessage?.createdAt, lang),
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.copyWith(color: Colors.grey),
+                                  ),
+                                ],
+                              ),
+                              onLongPress: () => _showConversationMenu(item),
+                              onTap: () async {
+                                await Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => ChatScreen(
+                                      lang: lang,
+                                      summary: item,
+                                      characters: _characters,
+                                      globalWallpaper:
+                                          widget.settings.wallpaper,
+                                      showTicks: widget.settings.showTicks,
+                                    ),
+                                  ),
+                                );
+                                await _refresh();
+                              },
                             );
                           }(),
-                          trailing: Text(
-                            _formatSmartListDate(item.lastMessage?.createdAt, lang),
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodySmall
-                                ?.copyWith(color: Colors.grey),
+                        ],
+                        if (_search.trim().isNotEmpty &&
+                            _messageHits.isNotEmpty) ...[
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                            child: Text(
+                              tr(lang, 'messagesSection').toUpperCase(),
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelSmall
+                                  ?.copyWith(
+                                    color: Colors.grey,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                            ),
                           ),
-                          onTap: () async {
-                            await Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => ChatScreen(
-                                  lang: lang,
-                                  summary: item,
-                                  characters: _characters,
-                                ),
+                          for (final hit in _messageHits)
+                            ListTile(
+                              leading: const Icon(Icons.chat_bubble_outline,
+                                  size: 20),
+                              title: Text(
+                                hit.conversationTitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w600, fontSize: 14),
                               ),
-                            );
-                            await _refresh();
-                          },
-                        );
-                      },
+                              subtitle: Text(
+                                '${hit.message.authorKind == 'user' ? tr(lang, 'you') : hit.message.authorNameSnapshot}: ${hit.message.content}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              trailing: Text(
+                                _formatSmartListDate(
+                                    hit.message.createdAt, lang),
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(color: Colors.grey),
+                              ),
+                              onTap: () async {
+                                final target = _conversations
+                                    .where((c) =>
+                                        c.conversation.id == hit.conversationId)
+                                    .firstOrNull;
+                                if (target == null) return;
+                                await Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => ChatScreen(
+                                      lang: lang,
+                                      summary: target,
+                                      characters: _characters,
+                                      initialScrollToMessageId: hit.message.id,
+                                      globalWallpaper:
+                                          widget.settings.wallpaper,
+                                      showTicks: widget.settings.showTicks,
+                                    ),
+                                  ),
+                                );
+                                await _refresh();
+                              },
+                            ),
+                        ],
+                      ],
                     ),
                   ),
           ),

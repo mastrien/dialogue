@@ -37,6 +37,9 @@ class Conversation {
   final String? avatarPath;
   final int createdAt;
   final int updatedAt;
+  final int? pinnedAt;
+  final int? archivedAt;
+  final String? wallpaper;
 
   Conversation({
     required this.id,
@@ -47,6 +50,9 @@ class Conversation {
     this.avatarPath,
     required this.createdAt,
     required this.updatedAt,
+    this.pinnedAt,
+    this.archivedAt,
+    this.wallpaper,
   });
 
   factory Conversation.fromJson(Map<String, dynamic> j) => Conversation(
@@ -58,6 +64,9 @@ class Conversation {
         avatarPath: j['avatar_path'] as String?,
         createdAt: j['created_at'] as int,
         updatedAt: j['updated_at'] as int,
+        pinnedAt: j['pinned_at'] as int?,
+        archivedAt: j['archived_at'] as int?,
+        wallpaper: j['wallpaper'] as String?,
       );
 }
 
@@ -72,6 +81,8 @@ class Message {
   final int createdAt;
   final int updatedAt;
   final int? editedAt;
+  final int? pinnedAt;
+  final List<String> reactions;
 
   Message({
     required this.id,
@@ -84,6 +95,8 @@ class Message {
     required this.createdAt,
     required this.updatedAt,
     this.editedAt,
+    this.pinnedAt,
+    this.reactions = const [],
   });
 
   factory Message.fromJson(Map<String, dynamic> j) => Message(
@@ -97,6 +110,28 @@ class Message {
         createdAt: j['created_at'] as int,
         updatedAt: j['updated_at'] as int,
         editedAt: j['edited_at'] as int?,
+        pinnedAt: j['pinned_at'] as int?,
+        reactions: ((j['reactions'] as List<dynamic>?) ?? [])
+            .map((e) => e as String)
+            .toList(),
+      );
+}
+
+class SearchMessageHit {
+  final Message message;
+  final String conversationId;
+  final String conversationTitle;
+
+  SearchMessageHit({
+    required this.message,
+    required this.conversationId,
+    required this.conversationTitle,
+  });
+
+  factory SearchMessageHit.fromJson(Map<String, dynamic> j) => SearchMessageHit(
+        message: Message.fromJson(j['message'] as Map<String, dynamic>),
+        conversationId: j['conversation_id'] as String,
+        conversationTitle: (j['conversation_title'] as String?) ?? '',
       );
 }
 
@@ -134,12 +169,16 @@ class AppSettings {
   final String language; // 'en' | 'pt'
   final String deviceId;
   final String deviceName;
+  final String wallpaper;
+  final bool showTicks;
 
   AppSettings({
     required this.theme,
     required this.language,
     required this.deviceId,
     required this.deviceName,
+    this.wallpaper = 'none',
+    this.showTicks = false,
   });
 
   factory AppSettings.fromJson(Map<String, dynamic> j) => AppSettings(
@@ -147,6 +186,8 @@ class AppSettings {
         language: (j['language'] as String?) ?? 'en',
         deviceId: j['device_id'] as String,
         deviceName: j['device_name'] as String,
+        wallpaper: (j['wallpaper'] as String?) ?? 'none',
+        showTicks: (j['show_ticks'] as bool?) ?? false,
       );
 }
 

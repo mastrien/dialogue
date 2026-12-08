@@ -85,6 +85,12 @@ pub struct Conversation {
     pub name: String,
     pub description: String,
     pub avatar_path: Option<String>,
+    #[serde(default)]
+    pub pinned_at: Option<i64>,
+    #[serde(default)]
+    pub archived_at: Option<i64>,
+    #[serde(default)]
+    pub wallpaper: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub deleted_at: Option<i64>,
@@ -133,6 +139,10 @@ pub struct Message {
     pub author_name_snapshot: String,
     pub content: String,
     pub reply_to_message_id: Option<String>,
+    #[serde(default)]
+    pub pinned_at: Option<i64>,
+    #[serde(default)]
+    pub reactions: Vec<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub edited_at: Option<i64>,
@@ -201,4 +211,15 @@ pub struct AppSettings {
     pub language: String,
     pub device_id: String,
     pub device_name: String,
+    #[serde(default)]
+    pub wallpaper: String,
+    #[serde(default)]
+    pub show_ticks: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchMessageHit {
+    pub message: Message,
+    pub conversation_id: String,
+    pub conversation_title: String,
 }

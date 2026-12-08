@@ -5,8 +5,8 @@ use dialogue_core::backup;
 use dialogue_core::db::Database;
 use dialogue_core::models::{
     AppSettings, Character, ConversationSummary, CreateCharacterInput, CreateGroupInput,
-    DiscoveredPeer, Message, PairedDevice, QrPairingPayload, SendMessageInput, SyncReport,
-    UpdateCharacterInput, UpdateGroupInput,
+    DiscoveredPeer, Message, PairedDevice, QrPairingPayload, SearchMessageHit, SendMessageInput,
+    SyncReport, UpdateCharacterInput, UpdateGroupInput,
 };
 use dialogue_core::sync::{self, SyncServerHandle};
 use dialogue_core::updater::{self, UpdateInfo};
@@ -68,10 +68,26 @@ fn update_settings(
     theme: Option<String>,
     language: Option<String>,
     device_name: Option<String>,
+    wallpaper: Option<String>,
+    show_ticks: Option<bool>,
 ) -> Result<AppSettings, String> {
     state
         .db
-        .update_settings(theme, language, device_name)
+        .update_settings(theme, language, device_name, wallpaper, show_ticks)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+fn set_conversation_flags(
+    state: State<AppState>,
+    id: String,
+    pinned: Option<bool>,
+    archived: Option<bool>,
+    wallpaper: Option<Option<String>>,
+) -> Result<ConversationSummary, String> {
+    state
+        .db
+        .set_conversation_flags(&id, pinned, archived, wallpaper)
         .map_err(map_err)
 }
 
@@ -185,6 +201,38 @@ fn edit_message(
 #[tauri::command]
 fn delete_message(state: State<AppState>, message_id: String) -> Result<(), String> {
     state.db.delete_message(&message_id).map_err(map_err)
+}
+
+#[tauri::command]
+fn toggle_message_reaction(
+    state: State<AppState>,
+    message_id: String,
+    emoji: String,
+) -> Result<Message, String> {
+    state
+        .db
+        .toggle_message_reaction(&message_id, &emoji)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+fn set_message_pinned(
+    state: State<AppState>,
+    message_id: String,
+    pinned: bool,
+) -> Result<Message, String> {
+    state
+        .db
+        .set_message_pinned(&message_id, pinned)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+fn search_messages(
+    state: State<AppState>,
+    query: String,
+) -> Result<Vec<SearchMessageHit>, String> {
+    state.db.search_messages(&query).map_err(map_err)
 }
 
 #[tauri::command]
@@ -340,6 +388,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_settings,
             update_settings,
+            set_conversation_flags,
             get_media_dir,
             import_media_file,
             save_media_bytes,
@@ -355,6 +404,9 @@ pub fn run() {
             send_message,
             edit_message,
             delete_message,
+            toggle_message_reaction,
+            set_message_pinned,
+            search_messages,
             create_qr_pairing_payload,
             pair_with_qr_payload,
             list_paired_devices,

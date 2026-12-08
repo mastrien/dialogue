@@ -22,6 +22,9 @@ export interface Conversation {
   created_at: number;
   updated_at: number;
   deleted_at: number | null;
+  pinned_at: number | null;
+  archived_at: number | null;
+  wallpaper: string | null;
 }
 
 export interface Message {
@@ -36,6 +39,8 @@ export interface Message {
   updated_at: number;
   edited_at: number | null;
   deleted_at: number | null;
+  pinned_at: number | null;
+  reactions: string[];
 }
 
 export interface ConversationSummary {
@@ -50,6 +55,14 @@ export interface AppSettings {
   language: "en" | "pt";
   device_id: string;
   device_name: string;
+  wallpaper: string;
+  show_ticks: boolean;
+}
+
+export interface SearchMessageHit {
+  message: Message;
+  conversation_id: string;
+  conversation_title: string;
 }
 
 export interface QrPairingPayload {

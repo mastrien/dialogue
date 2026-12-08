@@ -157,13 +157,13 @@ mod tests {
         let dir_desktop = TempDir::new().unwrap();
         let db_desktop = Database::open(dir_desktop.path()).unwrap();
         db_desktop
-            .update_settings(None, None, Some("Windows Desktop".into()))
+            .update_settings(None, None, Some("Windows Desktop".into()), None, None)
             .unwrap();
 
         let dir_mobile = TempDir::new().unwrap();
         let db_mobile = Database::open(dir_mobile.path()).unwrap();
         db_mobile
-            .update_settings(None, None, Some("Android Mobile".into()))
+            .update_settings(None, None, Some("Android Mobile".into()), None, None)
             .unwrap();
 
         // Desktop creates a character offline
@@ -218,5 +218,75 @@ mod tests {
         assert_eq!(db_mobile.get_character(&ch_desktop.id, false).unwrap().unwrap().name, "Nova");
 
         server.shutdown();
+    }
+
+    #[test]
+    fn test_flags_reactions_pins_search_and_settings() {
+        let dir1 = TempDir::new().unwrap();
+        let db1 = Database::open(dir1.path()).unwrap();
+        let s = db1
+            .update_settings(None, None, None, Some("indigo".into()), Some(true))
+            .unwrap();
+        assert_eq!(s.wallpaper, "indigo");
+        assert!(s.show_ticks);
+
+        let alice = db1
+            .create_character(CreateCharacterInput {
+                name: "Alice".into(),
+                description: "".into(),
+                avatar_path: None,
+                bubble_color: "#6366F1".into(),
+            })
+            .unwrap();
+        let bob = db1
+            .create_character(CreateCharacterInput {
+                name: "Bob".into(),
+                description: "".into(),
+                avatar_path: None,
+                bubble_color: "#10B981".into(),
+            })
+            .unwrap();
+
+        let convs = db1.list_conversations().unwrap();
+        let alice_conv = convs.iter().find(|c| c.character.as_ref().unwrap().id == alice.id).unwrap().conversation.id.clone();
+        let bob_conv = convs.iter().find(|c| c.character.as_ref().unwrap().id == bob.id).unwrap().conversation.id.clone();
+
+        // Pin Alice -> appears first even before Bob's newer messages
+        db1.set_conversation_flags(&alice_conv, Some(true), Some(true), Some(Some("doodle".into())))
+            .unwrap();
+        let msg = db1
+            .send_message(SendMessageInput {
+                conversation_id: bob_conv.clone(),
+                author_kind: AuthorKind::User,
+                author_character_id: None,
+                content: "Secret pineapple keyword".into(),
+                reply_to_message_id: None,
+            })
+            .unwrap();
+        db1.toggle_message_reaction(&msg.id, "❤️").unwrap();
+        db1.set_message_pinned(&msg.id, true).unwrap();
+
+        let sorted = db1.list_conversations().unwrap();
+        assert_eq!(sorted[0].conversation.id, alice_conv);
+        assert!(sorted[0].conversation.pinned_at.is_some());
+        assert!(sorted[0].conversation.archived_at.is_some());
+        assert_eq!(sorted[0].conversation.wallpaper.as_deref(), Some("doodle"));
+
+        let hits = db1.search_messages("PINEAPPLE").unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].conversation_id, bob_conv);
+        assert_eq!(hits[0].conversation_title, "Bob");
+
+        // Sync snapshot preserves reactions, pinned_at, archived_at, wallpaper
+        let snap = db1.export_snapshot(None).unwrap();
+        let dir2 = TempDir::new().unwrap();
+        let db2 = Database::open(dir2.path()).unwrap();
+        db2.merge_snapshot(&snap).unwrap();
+        let msgs2 = db2.list_messages(&bob_conv).unwrap();
+        assert_eq!(msgs2[0].reactions, vec!["❤️".to_string()]);
+        assert!(msgs2[0].pinned_at.is_some());
+        let convs2 = db2.list_conversations().unwrap();
+        assert_eq!(convs2[0].conversation.id, alice_conv);
+        assert_eq!(convs2[0].conversation.wallpaper.as_deref(), Some("doodle"));
     }
 }

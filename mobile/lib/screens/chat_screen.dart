@@ -5,6 +5,7 @@ import '../draft_store.dart';
 import '../i18n.dart';
 import '../models.dart';
 import '../rust_bridge.dart';
+import '../widgets/chat_wallpaper.dart';
 import '../widgets/formatted_text.dart';
 import '../widgets/smooth_avatar.dart';
 import 'character_form_screen.dart';
@@ -16,6 +17,9 @@ class ChatScreen extends StatefulWidget {
   final ConversationSummary summary;
   final List<Character> characters;
   final List<Message>? initialMessages;
+  final String? initialScrollToMessageId;
+  final String globalWallpaper;
+  final bool showTicks;
 
   const ChatScreen({
     super.key,
@@ -23,6 +27,9 @@ class ChatScreen extends StatefulWidget {
     required this.summary,
     required this.characters,
     this.initialMessages,
+    this.initialScrollToMessageId,
+    this.globalWallpaper = 'none',
+    this.showTicks = false,
   });
 
   @override
@@ -57,6 +64,7 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _searchOpen = false;
   String _searchQuery = '';
   int _searchMatchIdx = 0;
+  int _pinnedIdx = 0;
   final Set<String> _selectedIds = {};
   final Map<String, GlobalKey> _msgKeys = {};
   String? _highlightedMsgId;
@@ -83,9 +91,13 @@ class _ChatScreenState extends State<ChatScreen> {
     if (widget.initialMessages != null) {
       _messages = widget.initialMessages!;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scrollController.hasClients && !_hasInitialScrolled) {
-          _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+        if (!_hasInitialScrolled) {
           _hasInitialScrolled = true;
+          if (widget.initialScrollToMessageId != null) {
+            _scrollToMessage(widget.initialScrollToMessageId!);
+          } else if (_scrollController.hasClients) {
+            _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+          }
         }
       });
     } else {
@@ -147,17 +159,21 @@ class _ChatScreenState extends State<ChatScreen> {
       if (updated != null) _summary = updated;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
-        if (!_hasInitialScrolled) {
-          _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
-          _hasInitialScrolled = true;
-        } else {
-          _scrollController.animateTo(
-            _scrollController.position.maxScrollExtent,
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOut,
-          );
+      if (!_hasInitialScrolled) {
+        _hasInitialScrolled = true;
+        if (widget.initialScrollToMessageId != null) {
+          _scrollToMessage(widget.initialScrollToMessageId!);
+          return;
         }
+        if (_scrollController.hasClients) {
+          _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+        }
+      } else if (_scrollController.hasClients) {
+        _scrollController.animateTo(
+          _scrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
       }
     });
   }
@@ -231,13 +247,51 @@ class _ChatScreenState extends State<ChatScreen> {
     _inputFocusNode.requestFocus();
   }
 
+  static const List<String> _reactionEmojis = [
+    '❤️', '😂', '👍', '🔥', '😮', '😢',
+  ];
+
   void _showMessageActions(Message msg) {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
           children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  for (final emoji in _reactionEmojis)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(20),
+                      onTap: () async {
+                        Navigator.pop(ctx);
+                        await RustBridge.toggleMessageReaction(msg.id, emoji);
+                        await _loadMessages();
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: msg.reactions.contains(emoji)
+                              ? Theme.of(context)
+                                  .colorScheme
+                                  .primary
+                                  .withValues(alpha: 0.18)
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(emoji, style: const TextStyle(fontSize: 22)),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const Divider(height: 8),
             ListTile(
               leading: const Icon(Icons.reply),
               title: Text(tr(widget.lang, 'reply')),
@@ -267,6 +321,19 @@ class _ChatScreenState extends State<ChatScreen> {
               onTap: () {
                 Navigator.pop(ctx);
                 _startEdit(msg);
+              },
+            ),
+            ListTile(
+              leading: Icon(msg.pinnedAt != null
+                  ? Icons.push_pin_outlined
+                  : Icons.push_pin),
+              title: Text(tr(widget.lang,
+                  msg.pinnedAt != null ? 'unpinMessage' : 'pinMessage')),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await RustBridge.setMessagePinned(
+                    msg.id, msg.pinnedAt == null);
+                await _loadMessages();
               },
             ),
             ListTile(
@@ -310,6 +377,7 @@ class _ChatScreenState extends State<ChatScreen> {
               },
             ),
           ],
+          ),
         ),
       ),
     );
@@ -615,8 +683,86 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
               );
             }(),
+          () {
+            final pinnedMessages = _messages
+                .where((m) => m.pinnedAt != null)
+                .toList()
+              ..sort((a, b) => (b.pinnedAt ?? 0).compareTo(a.pinnedAt ?? 0));
+            if (pinnedMessages.isEmpty) return const SizedBox.shrink();
+            final safePinnedIdx = _pinnedIdx % pinnedMessages.length;
+            final activePinned = pinnedMessages[safePinnedIdx];
+            return InkWell(
+              onTap: () {
+                _scrollToMessage(activePinned.id);
+                if (pinnedMessages.length > 1) {
+                  setState(() {
+                    _pinnedIdx = (_pinnedIdx + 1) % pinnedMessages.length;
+                  });
+                }
+              },
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
+                decoration: BoxDecoration(
+                  color: Theme.of(context)
+                      .colorScheme
+                      .primaryContainer
+                      .withValues(alpha: 0.35),
+                  border: Border(
+                    bottom: BorderSide(
+                      color: Theme.of(context).dividerColor.withValues(alpha: 0.4),
+                    ),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.push_pin,
+                        size: 16,
+                        color: Theme.of(context).colorScheme.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            pinnedMessages.length > 1
+                                ? '${tr(widget.lang, 'pinnedMessage')} (${safePinnedIdx + 1}/${pinnedMessages.length})'
+                                : tr(widget.lang, 'pinnedMessage'),
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
+                          ),
+                          Text(
+                            activePinned.content,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: tr(widget.lang, 'unpinMessage'),
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: () async {
+                        await RustBridge.setMessagePinned(
+                            activePinned.id, false);
+                        await _loadMessages();
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }(),
           Expanded(
-            child: Stack(
+            child: ChatWallpaperBackground(
+              wallpaper: (_summary.conversation.wallpaper != null &&
+                      _summary.conversation.wallpaper!.isNotEmpty)
+                  ? _summary.conversation.wallpaper!
+                  : widget.globalWallpaper,
+              child: Stack(
               children: [
                 ListView.builder(
                   controller: _scrollController,
@@ -869,6 +1015,17 @@ class _ChatScreenState extends State<ChatScreen> {
                                                 ),
                                               ),
                                               const SizedBox(width: 8),
+                                              if (msg.pinnedAt != null)
+                                                Padding(
+                                                  padding:
+                                                      const EdgeInsets.only(
+                                                          right: 4),
+                                                  child: Icon(
+                                                    Icons.push_pin,
+                                                    size: 10,
+                                                    color: metaColor,
+                                                  ),
+                                                ),
                                               if (msg.editedAt != null)
                                                 Padding(
                                                   padding:
@@ -887,6 +1044,14 @@ class _ChatScreenState extends State<ChatScreen> {
                                                     color: metaColor,
                                                     fontSize: 10),
                                               ),
+                                              if (widget.showTicks && isUser) ...[
+                                                const SizedBox(width: 3),
+                                                const Icon(
+                                                  Icons.done_all,
+                                                  size: 13,
+                                                  color: Colors.lightBlueAccent,
+                                                ),
+                                              ],
                                             ],
                                           )
                                         else
@@ -912,6 +1077,17 @@ class _ChatScreenState extends State<ChatScreen> {
                                                   mainAxisAlignment:
                                                       MainAxisAlignment.end,
                                                   children: [
+                                                    if (msg.pinnedAt != null)
+                                                      Padding(
+                                                        padding:
+                                                            const EdgeInsets
+                                                                .only(right: 4),
+                                                        child: Icon(
+                                                          Icons.push_pin,
+                                                          size: 10,
+                                                          color: metaColor,
+                                                        ),
+                                                      ),
                                                     if (msg.editedAt != null)
                                                       Padding(
                                                         padding:
@@ -931,6 +1107,16 @@ class _ChatScreenState extends State<ChatScreen> {
                                                           color: metaColor,
                                                           fontSize: 10),
                                                     ),
+                                                    if (widget.showTicks &&
+                                                        isUser) ...[
+                                                      const SizedBox(width: 3),
+                                                      const Icon(
+                                                        Icons.done_all,
+                                                        size: 13,
+                                                        color: Colors
+                                                            .lightBlueAccent,
+                                                      ),
+                                                    ],
                                                   ],
                                                 ),
                                               ],
@@ -942,6 +1128,47 @@ class _ChatScreenState extends State<ChatScreen> {
                                 ),
                               ],
                             ),
+                            if (msg.reactions.isNotEmpty)
+                              Padding(
+                                padding: EdgeInsets.only(
+                                  top: 4,
+                                  left: (!isDirect && !isUser) ? 36 : 0,
+                                ),
+                                child: Wrap(
+                                  spacing: 4,
+                                  runSpacing: 4,
+                                  children: [
+                                    for (final emoji in msg.reactions)
+                                      GestureDetector(
+                                        onTap: () async {
+                                          await RustBridge
+                                              .toggleMessageReaction(
+                                                  msg.id, emoji);
+                                          await _loadMessages();
+                                        },
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 8, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .surfaceContainerHighest,
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                            border: Border.all(
+                                              color: Theme.of(context)
+                                                  .dividerColor
+                                                  .withValues(alpha: 0.4),
+                                            ),
+                                          ),
+                                          child: Text(emoji,
+                                              style: const TextStyle(
+                                                  fontSize: 13)),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
                           ],
                         ),
                       ),
@@ -1001,6 +1228,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     ),
                   ),
               ],
+            ),
             ),
           ),
 
