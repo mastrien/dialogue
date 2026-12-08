@@ -4,6 +4,7 @@ import '../i18n.dart';
 import '../models.dart';
 import '../rust_bridge.dart';
 import '../widgets/smooth_avatar.dart';
+import 'avatar_crop_screen.dart';
 
 class GroupFormScreen extends StatefulWidget {
   final String lang;
@@ -42,8 +43,19 @@ class _GroupFormScreenState extends State<GroupFormScreen> {
   Future<void> _pickImage() async {
     final picker = ImagePicker();
     final xfile = await picker.pickImage(source: ImageSource.gallery);
-    if (xfile == null) return;
-    final saved = await RustBridge.importMediaFile(xfile.path);
+    if (xfile == null || !mounted) return;
+    final croppedPath = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AvatarCropScreen(
+          lang: widget.lang,
+          imagePath: xfile.path,
+        ),
+      ),
+    );
+    if (croppedPath == null) return;
+    final saved = await RustBridge.importMediaFile(croppedPath);
+    if (!mounted) return;
     setState(() {
       _avatarPath = saved;
       _avatarChanged = true;

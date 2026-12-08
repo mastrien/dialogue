@@ -120,6 +120,51 @@ class _HomeScreenState extends State<HomeScreen> {
     return lang == 'pt' ? '$d/$mo/$yy' : '$mo/$d/$yy';
   }
 
+  void _showCreateMenu() {
+    final lang = widget.settings.language;
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.person_add_outlined),
+              title: Text(tr(lang, 'newCharacter')),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => CharacterFormScreen(lang: lang),
+                  ),
+                );
+                await _refresh();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.group_add_outlined),
+              title: Text(tr(lang, 'newGroup')),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => GroupFormScreen(
+                      lang: lang,
+                      characters: _characters,
+                    ),
+                  ),
+                );
+                await _refresh();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final lang = widget.settings.language;
@@ -334,6 +379,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
           ),
         ],
+      ),
+      floatingActionButton: FloatingActionButton(
+        key: const Key('home_fab'),
+        onPressed: _showCreateMenu,
+        child: const Icon(Icons.add),
       ),
     );
   }

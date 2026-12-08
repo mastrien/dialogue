@@ -526,4 +526,82 @@ void main() {
     DraftStore.clearAll();
     await RustBridge.deleteCharacter(c.id);
   });
+
+  testWidgets(
+      'HomeScreen FAB, in-chat search, multi-select, formatting, and profile work',
+      (tester) async {
+    final c = await RustBridge.createCharacter(
+      name: 'Dana',
+      description: 'Test bio description',
+      bubbleColor: '#3B82F6',
+    );
+    final convs = await RustBridge.listConversations();
+    final summary = convs.firstWhere((e) => e.character?.id == c.id);
+    await RustBridge.sendMessage(
+      conversationId: summary.conversation.id,
+      authorKind: 'user',
+      content: 'Check *bold* and https://example.com',
+    );
+    await RustBridge.sendMessage(
+      conversationId: summary.conversation.id,
+      authorKind: 'character',
+      authorCharacterId: c.id,
+      content: 'Second searchable needle',
+    );
+
+    final settings = await RustBridge.getSettings();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          settings: settings,
+          onSettingsChanged: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Tap FAB -> shows New Character and New Group
+    await tester.tap(find.byKey(const Key('home_fab')));
+    await tester.pumpAndSettle();
+    expect(find.text('New Character'), findsOneWidget);
+    expect(find.text('New Group'), findsOneWidget);
+    // Dismiss bottom sheet
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+
+    // Open Dana's chat
+    await tester.tap(find.text('Dana'));
+    await tester.pumpAndSettle();
+
+    // Formatted message is rendered
+    expect(find.textContaining('bold', findRichText: true), findsOneWidget);
+
+    // Search in chat
+    await tester.tap(find.byIcon(Icons.search));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'needle');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('1/1'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1500));
+    await tester.tap(find.byIcon(Icons.close).first);
+    await tester.pumpAndSettle();
+
+    // Multi-select mode
+    await tester.longPress(find.text('Second searchable needle'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Select messages'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 selected'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close).first);
+    await tester.pumpAndSettle();
+
+    // Tap header -> ProfileScreen
+    await tester.tap(find.text('Dana').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Profile'), findsOneWidget);
+    expect(find.text('Test bio description'), findsOneWidget);
+
+    // Cleanup
+    await RustBridge.deleteCharacter(c.id);
+  });
 }

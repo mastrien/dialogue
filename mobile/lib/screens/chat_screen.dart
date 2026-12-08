@@ -5,9 +5,11 @@ import '../draft_store.dart';
 import '../i18n.dart';
 import '../models.dart';
 import '../rust_bridge.dart';
+import '../widgets/formatted_text.dart';
 import '../widgets/smooth_avatar.dart';
 import 'character_form_screen.dart';
 import 'group_form_screen.dart';
+import 'profile_screen.dart';
 
 class ChatScreen extends StatefulWidget {
   final String lang;
@@ -29,6 +31,7 @@ class ChatScreen extends StatefulWidget {
 
 class _ChatScreenState extends State<ChatScreen> {
   final TextEditingController _controller = TextEditingController();
+  final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final FocusNode _inputFocusNode = FocusNode();
 
@@ -51,6 +54,10 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _hasInitialScrolled = false;
   bool _showScrollToBottom = false;
   bool _showEmojiPicker = false;
+  bool _searchOpen = false;
+  String _searchQuery = '';
+  int _searchMatchIdx = 0;
+  final Set<String> _selectedIds = {};
   final Map<String, GlobalKey> _msgKeys = {};
   String? _highlightedMsgId;
   Timer? _highlightTimer;
@@ -92,6 +99,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _scrollController.removeListener(_onScrollChanged);
     _scrollController.dispose();
     _controller.dispose();
+    _searchCtrl.dispose();
     _inputFocusNode.dispose();
     super.dispose();
   }
@@ -262,6 +270,14 @@ class _ChatScreenState extends State<ChatScreen> {
               },
             ),
             ListTile(
+              leading: const Icon(Icons.check_box_outlined),
+              title: Text(tr(widget.lang, 'selectMessages')),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() => _selectedIds.add(msg.id));
+              },
+            ),
+            ListTile(
               leading: const Icon(Icons.delete_outline, color: Colors.redAccent),
               title: Text(tr(widget.lang, 'delete'),
                   style: const TextStyle(color: Colors.redAccent)),
@@ -345,37 +361,135 @@ class _ChatScreenState extends State<ChatScreen> {
     final msgMap = {for (final m in _messages) m.id: m};
 
     return Scaffold(
-      appBar: AppBar(
-        titleSpacing: 0,
-        title: Row(
-          children: [
-            SmoothAvatar(
-              name: title,
-              avatarPath: avatar,
-              colorHex: colorHex,
-              radius: 18,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontSize: 16, fontWeight: FontWeight.w600)),
-                  if (!isDirect)
-                    Text(
-                      '${groupMembers.length} ${tr(widget.lang, 'membersCount')}',
-                      style: const TextStyle(fontSize: 12, color: Colors.grey),
-                    ),
-                ],
+      appBar: _selectedIds.isNotEmpty
+          ? AppBar(
+              leading: IconButton(
+                icon: const Icon(Icons.close),
+                onPressed: () => setState(() => _selectedIds.clear()),
               ),
-            ),
-          ],
+              title: Text(
+                  '${_selectedIds.length} ${tr(widget.lang, 'selectedCount')}'),
+              actions: [
+                IconButton(
+                  tooltip: tr(widget.lang, 'copy'),
+                  icon: const Icon(Icons.copy_outlined),
+                  onPressed: () async {
+                    final joined = _messages
+                        .where((m) => _selectedIds.contains(m.id))
+                        .map((m) => m.content)
+                        .join('\n');
+                    final messenger = ScaffoldMessenger.of(context);
+                    setState(() => _selectedIds.clear());
+                    await Clipboard.setData(ClipboardData(text: joined));
+                    messenger.showSnackBar(
+                      SnackBar(
+                        content: Text(tr(widget.lang, 'copied')),
+                        duration: const Duration(seconds: 1),
+                      ),
+                    );
+                  },
+                ),
+                IconButton(
+                  tooltip: tr(widget.lang, 'delete'),
+                  icon: const Icon(Icons.delete_outline,
+                      color: Colors.redAccent),
+                  onPressed: () async {
+                    final ok = await showDialog<bool>(
+                      context: context,
+                      builder: (dCtx) => AlertDialog(
+                        title: Text(tr(widget.lang, 'deleteMessage')),
+                        content: Text(tr(widget.lang, 'confirmDeleteSelected')),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(dCtx, false),
+                            child: Text(tr(widget.lang, 'cancel')),
+                          ),
+                          TextButton(
+                            onPressed: () => Navigator.pop(dCtx, true),
+                            child: Text(
+                              tr(widget.lang, 'delete'),
+                              style: const TextStyle(color: Colors.redAccent),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (ok == true) {
+                      final ids = _selectedIds.toList();
+                      setState(() => _selectedIds.clear());
+                      for (final id in ids) {
+                        await RustBridge.deleteMessage(id);
+                      }
+                      await _loadMessages();
+                    }
+                  },
+                ),
+              ],
+            )
+          : AppBar(
+        titleSpacing: 0,
+        title: InkWell(
+          onTap: () async {
+            final res = await Navigator.push<String>(
+              context,
+              MaterialPageRoute(
+                builder: (_) => ProfileScreen(
+                  lang: widget.lang,
+                  summary: _summary,
+                  characters: _characters,
+                ),
+              ),
+            );
+            if (!mounted) return;
+            if (res == 'deleted') {
+              Navigator.pop(context);
+              return;
+            }
+            await _loadMessages();
+          },
+          child: Row(
+            children: [
+              SmoothAvatar(
+                name: title,
+                avatarPath: avatar,
+                colorHex: colorHex,
+                radius: 18,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.w600)),
+                    if (!isDirect)
+                      Text(
+                        '${groupMembers.length} ${tr(widget.lang, 'membersCount')}',
+                        style: const TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
+          IconButton(
+            tooltip: tr(widget.lang, 'searchInChat'),
+            icon: const Icon(Icons.search),
+            onPressed: () {
+              setState(() {
+                _searchOpen = !_searchOpen;
+                if (!_searchOpen) {
+                  _searchQuery = '';
+                  _searchCtrl.clear();
+                }
+              });
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.tune),
             onPressed: () async {
@@ -416,6 +530,91 @@ class _ChatScreenState extends State<ChatScreen> {
       ),
       body: Column(
         children: [
+          if (_searchOpen)
+            () {
+              final q = _searchQuery.trim().toLowerCase();
+              final matches = q.isEmpty
+                  ? <Message>[]
+                  : _messages
+                      .where((m) => m.content.toLowerCase().contains(q))
+                      .toList();
+              final safeIdx = matches.isEmpty
+                  ? 0
+                  : _searchMatchIdx.clamp(0, matches.length - 1);
+              return Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                color: Theme.of(context).colorScheme.surfaceContainerLow,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _searchCtrl,
+                        autofocus: true,
+                        decoration: InputDecoration(
+                          hintText: tr(widget.lang, 'searchInChat'),
+                          isDense: true,
+                          border: InputBorder.none,
+                        ),
+                        onChanged: (val) {
+                          final nq = val.trim().toLowerCase();
+                          final hits = nq.isEmpty
+                              ? <Message>[]
+                              : _messages
+                                  .where((m) =>
+                                      m.content.toLowerCase().contains(nq))
+                                  .toList();
+                          setState(() {
+                            _searchQuery = val;
+                            _searchMatchIdx =
+                                hits.isEmpty ? 0 : hits.length - 1;
+                          });
+                          if (hits.isNotEmpty) {
+                            _scrollToMessage(hits.last.id);
+                          }
+                        },
+                      ),
+                    ),
+                    Text(
+                      matches.isNotEmpty
+                          ? '${safeIdx + 1}/${matches.length}'
+                          : (q.isNotEmpty ? tr(widget.lang, 'noResults') : '0/0'),
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.keyboard_arrow_up),
+                      onPressed: matches.isEmpty
+                          ? null
+                          : () {
+                              final next =
+                                  (safeIdx - 1 + matches.length) % matches.length;
+                              setState(() => _searchMatchIdx = next);
+                              _scrollToMessage(matches[next].id);
+                            },
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.keyboard_arrow_down),
+                      onPressed: matches.isEmpty
+                          ? null
+                          : () {
+                              final next = (safeIdx + 1) % matches.length;
+                              setState(() => _searchMatchIdx = next);
+                              _scrollToMessage(matches[next].id);
+                            },
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: () {
+                        setState(() {
+                          _searchOpen = false;
+                          _searchQuery = '';
+                          _searchCtrl.clear();
+                        });
+                      },
+                    ),
+                  ],
+                ),
+              );
+            }(),
           Expanded(
             child: Stack(
               children: [
@@ -487,10 +686,33 @@ class _ChatScreenState extends State<ChatScreen> {
                 final showDatePill =
                     idx == 0 || !_isSameDay(_messages[idx - 1].createdAt, msg.createdAt);
 
-                final msgWidget = Padding(
-                  padding: EdgeInsets.only(
-                    top: (isFirstInGroup && !showDatePill) ? (idx == 0 ? 0 : 12) : 3,
-                  ),
+                final isSelected = _selectedIds.contains(msg.id);
+                final msgWidget = GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: _selectedIds.isNotEmpty
+                      ? () => setState(() {
+                            if (isSelected) {
+                              _selectedIds.remove(msg.id);
+                            } else {
+                              _selectedIds.add(msg.id);
+                            }
+                          })
+                      : null,
+                  child: Container(
+                    decoration: isSelected
+                        ? BoxDecoration(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .primary
+                                .withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(14),
+                          )
+                        : null,
+                    padding: EdgeInsets.only(
+                      top: (isFirstInGroup && !showDatePill)
+                          ? (idx == 0 ? 0 : 12)
+                          : 3,
+                    ),
                   child: _SwipeToReply(
                     onReply: () => _startReply(msg),
                     child: Align(
@@ -526,12 +748,21 @@ class _ChatScreenState extends State<ChatScreen> {
                               children: [
                                 if (!isDirect && !isUser) ...[
                                   if (isLastInGroup)
-                                    SmoothAvatar(
-                                      name: authorName,
-                                      avatarPath: authorChar?.avatarPath,
-                                      colorHex:
-                                          authorChar?.bubbleColor ?? '#6366F1',
-                                      radius: 14,
+                                    GestureDetector(
+                                      onTap: () => showAvatarLightbox(
+                                        context,
+                                        name: authorName,
+                                        avatarPath: authorChar?.avatarPath,
+                                        colorHex:
+                                            authorChar?.bubbleColor ?? '#6366F1',
+                                      ),
+                                      child: SmoothAvatar(
+                                        name: authorName,
+                                        avatarPath: authorChar?.avatarPath,
+                                        colorHex:
+                                            authorChar?.bubbleColor ?? '#6366F1',
+                                        radius: 14,
+                                      ),
                                     )
                                   else
                                     const SizedBox(width: 28),
@@ -624,11 +855,17 @@ class _ChatScreenState extends State<ChatScreen> {
                                                 CrossAxisAlignment.end,
                                             children: [
                                               Flexible(
-                                                child: Text(
-                                                  msg.content,
+                                                child: FormattedMessageText(
+                                                  text: msg.content,
                                                   style: TextStyle(
                                                       color: textColor,
                                                       fontSize: 15),
+                                                  linkColor: isUser
+                                                      ? Colors.white
+                                                      : const Color(0xFF6366F1),
+                                                  codeBgColor: isUser
+                                                      ? Colors.white24
+                                                      : Colors.black12,
                                                 ),
                                               ),
                                               const SizedBox(width: 8),
@@ -658,11 +895,17 @@ class _ChatScreenState extends State<ChatScreen> {
                                               crossAxisAlignment:
                                                   CrossAxisAlignment.stretch,
                                               children: [
-                                                Text(
-                                                  msg.content,
+                                                FormattedMessageText(
+                                                  text: msg.content,
                                                   style: TextStyle(
                                                       color: textColor,
                                                       fontSize: 15),
+                                                  linkColor: isUser
+                                                      ? Colors.white
+                                                      : const Color(0xFF6366F1),
+                                                  codeBgColor: isUser
+                                                      ? Colors.white24
+                                                      : Colors.black12,
                                                 ),
                                                 const SizedBox(height: 4),
                                                 Row(
@@ -704,6 +947,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                     ),
                   ),
+                ),
                 ),
                 );
                 if (!showDatePill) return msgWidget;

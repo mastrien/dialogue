@@ -4,10 +4,13 @@ import {
   ArrowDown,
   ArrowLeftRight,
   Check,
+  CheckSquare,
   ChevronDown,
+  ChevronUp,
   Copy,
   Pencil,
   Reply,
+  Search,
   Send,
   SlidersHorizontal,
   Smile,
@@ -23,6 +26,10 @@ import {
   springTransition,
 } from "./smoothui/Primitives";
 import { cn } from "@/lib/utils";
+import { api } from "@/api";
+import { renderFormattedMessage } from "@/lib/formatMessage";
+import { AvatarLightbox } from "./AvatarLightbox";
+import { ProfileModal } from "./ProfileModal";
 
 const QUICK_EMOJIS = [
   "😀", "😂", "😅", "😊", "😍", "🥰", "😎", "🤔",
@@ -76,6 +83,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [authorMenuOpen, setAuthorMenuOpen] = useState(false);
   const [deletingMsg, setDeletingMsg] = useState<Message | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchMatchIdx, setSearchMatchIdx] = useState(0);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [deletingSelected, setDeletingSelected] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [lightbox, setLightbox] = useState<{
+    name: string;
+    avatarPath?: string | null;
+    color: string;
+  } | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -118,6 +136,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setEmojiOpen(false);
     setAuthorMenuOpen(false);
     setDeletingMsg(null);
+    setSearchOpen(false);
+    setSearchQuery("");
+    setSearchMatchIdx(0);
+    setSelectedIds(new Set());
+    setDeletingSelected(false);
+    setProfileOpen(false);
+    setLightbox(null);
     setContextMenu(null);
     setSwipe(null);
     swipeStartRef.current = null;
@@ -227,6 +252,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setEmojiOpen(false);
     setAuthorMenuOpen(false);
     setDeletingMsg(null);
+    setSearchOpen(false);
+    setSelectedIds(new Set());
+    setDeletingSelected(false);
+    setProfileOpen(false);
+    setLightbox(null);
     setContextMenu(null);
     setReplyTo(null);
     if (editingMsg) {
@@ -391,35 +421,192 @@ export const ChatView: React.FC<ChatViewProps> = ({
     });
   };
 
+  const toggleSelectMessage = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const copySelectedMessages = () => {
+    const joined = messages
+      .filter((m) => selectedIds.has(m.id))
+      .map((m) => m.content)
+      .join("\n");
+    navigator.clipboard?.writeText(joined).catch(() => {});
+    setSelectedIds(new Set());
+  };
+
   const formatTime = (ms: number) =>
     new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const searchMatches = normalizedQuery
+    ? messages
+        .filter((m) => m.content.toLowerCase().includes(normalizedQuery))
+        .map((m) => m.id)
+    : [];
+  const safeSearchIdx =
+    searchMatches.length === 0
+      ? 0
+      : Math.min(searchMatchIdx, searchMatches.length - 1);
+
+  const stepSearch = (delta: number) => {
+    if (searchMatches.length === 0) return;
+    const nextIdx =
+      (safeSearchIdx + delta + searchMatches.length) % searchMatches.length;
+    setSearchMatchIdx(nextIdx);
+    scrollToMessage(searchMatches[nextIdx]);
+  };
 
   return (
     <div className="flex-1 flex flex-col h-full bg-white dark:bg-zinc-900/40">
       {/* Header */}
-      <header className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between bg-white/80 dark:bg-zinc-950/70 backdrop-blur-md">
-        <div className="flex items-center gap-3 min-w-0">
-          <SmoothAvatar
-            name={headerTitle}
-            avatarPath={headerAvatar}
-            color={headerColor}
-          />
-          <div className="min-w-0">
-            <h2 className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 truncate">
-              {headerTitle}
-            </h2>
-            {headerSubtitle && (
-              <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                {headerSubtitle}
-              </p>
-            )}
+      {selectedIds.size > 0 ? (
+        <header className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between bg-indigo-600/10 dark:bg-indigo-500/15 backdrop-blur-md">
+          <div className="flex items-center gap-3">
+            <SmoothButton
+              variant="ghost"
+              size="icon"
+              onClick={() => setSelectedIds(new Set())}
+            >
+              <X className="w-4 h-4" />
+            </SmoothButton>
+            <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              {selectedIds.size} {t(lang, "selectedCount")}
+            </span>
           </div>
-        </div>
+          <div className="flex items-center gap-1.5">
+            <SmoothButton
+              variant="ghost"
+              size="sm"
+              onClick={copySelectedMessages}
+            >
+              <Copy className="w-4 h-4" />
+              {t(lang, "copy")}
+            </SmoothButton>
+            <SmoothButton
+              variant="danger"
+              size="sm"
+              onClick={() => setDeletingSelected(true)}
+            >
+              <Trash2 className="w-4 h-4" />
+              {t(lang, "delete")}
+            </SmoothButton>
+          </div>
+        </header>
+      ) : (
+        <header className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between bg-white/80 dark:bg-zinc-950/70 backdrop-blur-md">
+          <button
+            type="button"
+            onClick={() => setProfileOpen(true)}
+            className="flex items-center gap-3 min-w-0 text-left hover:opacity-85 transition-opacity cursor-pointer"
+          >
+            <SmoothAvatar
+              name={headerTitle}
+              avatarPath={headerAvatar}
+              color={headerColor}
+            />
+            <div className="min-w-0">
+              <h2 className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 truncate">
+                {headerTitle}
+              </h2>
+              {headerSubtitle && (
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                  {headerSubtitle}
+                </p>
+              )}
+            </div>
+          </button>
 
-        <SmoothButton variant="ghost" size="icon" onClick={onEditHeader}>
-          <SlidersHorizontal className="w-4 h-4" />
-        </SmoothButton>
-      </header>
+          <div className="flex items-center gap-1">
+            <SmoothButton
+              variant="ghost"
+              size="icon"
+              title={t(lang, "searchInChat")}
+              onClick={() => {
+                setSearchOpen((v) => !v);
+              }}
+            >
+              <Search className="w-4 h-4" />
+            </SmoothButton>
+            <SmoothButton variant="ghost" size="icon" onClick={onEditHeader}>
+              <SlidersHorizontal className="w-4 h-4" />
+            </SmoothButton>
+          </div>
+        </header>
+      )}
+
+      {searchOpen && (
+        <div className="px-4 py-2 border-b border-zinc-200 dark:border-zinc-800/80 bg-zinc-50 dark:bg-zinc-950/90 flex items-center gap-2">
+          <Search className="w-4 h-4 text-zinc-400 shrink-0" />
+          <input
+            type="text"
+            autoFocus
+            value={searchQuery}
+            onChange={(e) => {
+              const val = e.target.value;
+              setSearchQuery(val);
+              const q = val.trim().toLowerCase();
+              const hits = q
+                ? messages.filter((m) => m.content.toLowerCase().includes(q))
+                : [];
+              if (hits.length > 0) {
+                const idx = hits.length - 1;
+                setSearchMatchIdx(idx);
+                scrollToMessage(hits[idx].id);
+              } else {
+                setSearchMatchIdx(0);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                stepSearch(e.shiftKey ? -1 : 1);
+              } else if (e.key === "Escape") {
+                setSearchOpen(false);
+              }
+            }}
+            placeholder={t(lang, "searchInChat")}
+            className="flex-1 bg-transparent text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
+          />
+          <span className="text-xs text-zinc-500 shrink-0">
+            {searchMatches.length > 0
+              ? `${safeSearchIdx + 1}/${searchMatches.length}`
+              : normalizedQuery
+              ? t(lang, "noResults")
+              : "0/0"}
+          </span>
+          <button
+            type="button"
+            disabled={searchMatches.length === 0}
+            onClick={() => stepSearch(-1)}
+            className="p-1 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 disabled:opacity-40 cursor-pointer"
+          >
+            <ChevronUp className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            disabled={searchMatches.length === 0}
+            onClick={() => stepSearch(1)}
+            className="p-1 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 disabled:opacity-40 cursor-pointer"
+          >
+            <ChevronDown className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchOpen(false);
+              setSearchQuery("");
+            }}
+            className="p-1 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Messages */}
       <div className="relative flex-1 min-h-0 flex flex-col">
@@ -490,7 +677,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   exit={{ opacity: 0, scale: 0.92 }}
                   transition={springTransition}
                   onPointerDown={(e) => {
-                    if (e.button !== 0) return;
+                    if (e.button !== 0 || selectedIds.size > 0) return;
                     const target = e.target as HTMLElement | null;
                     if (target?.closest("button, [role='button']")) return;
                     swipeStartRef.current = {
@@ -537,9 +724,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     swipeStartRef.current = null;
                     if (swipe?.id === msg.id) setSwipe(null);
                   }}
+                  onClick={() => {
+                    if (selectedIds.size > 0) {
+                      toggleSelectMessage(msg.id);
+                    }
+                  }}
                   className={cn(
-                    "group relative flex flex-col w-full",
-                    isFirstInGroup ? (index === 0 ? "" : "mt-3.5") : "mt-1"
+                    "group relative flex flex-col w-full rounded-xl transition-colors",
+                    isFirstInGroup ? (index === 0 ? "" : "mt-3.5") : "mt-1",
+                    selectedIds.size > 0 && "cursor-pointer px-1",
+                    selectedIds.has(msg.id) &&
+                      "bg-indigo-500/15 ring-1 ring-indigo-500/40"
                   )}
                 >
                   {swipeOffset > 2 && (
@@ -577,12 +772,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <div className="flex items-end gap-2">
                   {!isDirect && !isUser && (
                     isLastInGroup ? (
-                      <SmoothAvatar
-                        name={authorName}
-                        avatarPath={authorChar?.avatar_path}
-                        color={nameColor}
-                        size="sm"
-                      />
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setLightbox({
+                            name: authorName,
+                            avatarPath: authorChar?.avatar_path,
+                            color: nameColor,
+                          });
+                        }}
+                        className="rounded-full cursor-pointer hover:opacity-85 transition-opacity shrink-0"
+                      >
+                        <SmoothAvatar
+                          name={authorName}
+                          avatarPath={authorChar?.avatar_path}
+                          color={nameColor}
+                          size="sm"
+                        />
+                      </button>
                     ) : (
                       <div className="w-8 shrink-0" />
                     )
@@ -643,7 +851,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     {isShortInline ? (
                       <div className="flex items-end gap-2">
                         <span className="whitespace-pre-wrap break-words">
-                          {msg.content}
+                          {renderFormattedMessage(msg.content, (u) =>
+                            api.openExternalUrl(u)
+                          )}
                         </span>
                         <span className="text-[10px] opacity-70 shrink-0 leading-none pb-0.5 flex items-center gap-1">
                           {msg.edited_at && <span>{t(lang, "edited")}</span>}
@@ -653,7 +863,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     ) : (
                       <>
                         <p className="whitespace-pre-wrap break-words">
-                          {msg.content}
+                          {renderFormattedMessage(msg.content, (u) =>
+                            api.openExternalUrl(u)
+                          )}
                         </p>
                         <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] opacity-70">
                           {msg.edited_at && <span>{t(lang, "edited")}</span>}
@@ -911,6 +1123,42 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
       </SmoothModal>
 
+      <SmoothModal
+        open={deletingSelected}
+        onClose={() => setDeletingSelected(false)}
+        title={t(lang, "deleteMessage")}
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-zinc-600 dark:text-zinc-300">
+            {t(lang, "confirmDeleteSelected")} ({selectedIds.size})
+          </p>
+          <div className="flex justify-end gap-2">
+            <SmoothButton
+              type="button"
+              variant="ghost"
+              onClick={() => setDeletingSelected(false)}
+            >
+              {t(lang, "cancel")}
+            </SmoothButton>
+            <SmoothButton
+              type="button"
+              variant="danger"
+              onClick={async () => {
+                const ids = Array.from(selectedIds);
+                setDeletingSelected(false);
+                setSelectedIds(new Set());
+                for (const id of ids) {
+                  await onDeleteMessage(id);
+                }
+              }}
+            >
+              <Trash2 className="w-4 h-4" />
+              {t(lang, "delete")}
+            </SmoothButton>
+          </div>
+        </div>
+      </SmoothModal>
+
       {contextMenu && (
         <div
           style={{ left: contextMenu.x, top: contextMenu.y }}
@@ -958,6 +1206,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onClick={() => {
               const m = contextMenu.msg;
               setContextMenu(null);
+              toggleSelectMessage(m.id);
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+          >
+            <CheckSquare className="w-4 h-4" />
+            {t(lang, "selectMessages")}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const m = contextMenu.msg;
+              setContextMenu(null);
               setDeletingMsg(m);
             }}
             className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-rose-500 hover:bg-rose-500/10 cursor-pointer"
@@ -967,6 +1227,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </button>
         </div>
       )}
+
+      <ProfileModal
+        open={profileOpen}
+        lang={lang}
+        summary={summary}
+        characters={characters}
+        onClose={() => setProfileOpen(false)}
+        onEdit={onEditHeader}
+        onClearHistory={async () => {
+          for (const m of messages) {
+            await onDeleteMessage(m.id);
+          }
+        }}
+        onOpenAvatar={(target) => setLightbox(target)}
+      />
+
+      <AvatarLightbox
+        open={lightbox !== null}
+        name={lightbox?.name ?? ""}
+        avatarPath={lightbox?.avatarPath}
+        color={lightbox?.color}
+        onClose={() => setLightbox(null)}
+      />
     </div>
   );
 };
