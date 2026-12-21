@@ -726,4 +726,62 @@ void main() {
 
     await RustBridge.deleteCharacter(nina.id);
   });
+
+  testWidgets(
+      'Group speaker selector keeps TextField focused when switching character',
+      (tester) async {
+    final alice = await RustBridge.createCharacter(
+      name: 'Alice',
+      description: '',
+      bubbleColor: '#EC4899',
+    );
+    final bob = await RustBridge.createCharacter(
+      name: 'Bob',
+      description: '',
+      bubbleColor: '#10B981',
+    );
+    final group = await RustBridge.createGroup(
+      name: 'Squad',
+      description: '',
+      memberCharacterIds: [alice.id, bob.id],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(
+          lang: 'en',
+          summary: group,
+          characters: [alice, bob],
+          initialMessages: const [],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final textFieldFinder = find.byType(TextField);
+    await tester.tap(textFieldFinder);
+    await tester.pumpAndSettle();
+    TextField field() => tester.widget<TextField>(textFieldFinder);
+    expect(field().focusNode?.hasFocus, isTrue);
+
+    // Open inline group speaker picker
+    await tester.tap(find.byKey(const Key('author_selector_button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('group_author_picker')), findsOneWidget);
+    expect(field().focusNode?.hasFocus, isTrue);
+
+    // Select Bob -> closes picker, keeps focus
+    await tester.tap(find.descendant(
+      of: find.byKey(const Key('group_author_picker')),
+      matching: find.text('Bob'),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('group_author_picker')), findsNothing);
+    expect(field().focusNode?.hasFocus, isTrue);
+
+    // Cleanup
+    await RustBridge.deleteGroup(group.conversation.id);
+    await RustBridge.deleteCharacter(alice.id);
+    await RustBridge.deleteCharacter(bob.id);
+  });
 }

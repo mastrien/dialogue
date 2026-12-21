@@ -61,6 +61,7 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _hasInitialScrolled = false;
   bool _showScrollToBottom = false;
   bool _showEmojiPicker = false;
+  bool _showAuthorMenu = false;
   bool _searchOpen = false;
   String _searchQuery = '';
   int _searchMatchIdx = 0;
@@ -231,6 +232,7 @@ class _ChatScreenState extends State<ChatScreen> {
   void _startReply(Message msg) {
     setState(() {
       _editingMsg = null;
+      _showAuthorMenu = false;
       _replyTo = msg;
     });
     _inputFocusNode.requestFocus();
@@ -239,6 +241,7 @@ class _ChatScreenState extends State<ChatScreen> {
   void _startEdit(Message msg) {
     setState(() {
       _replyTo = null;
+      _showAuthorMenu = false;
       _editingMsg = msg;
       _controller.text = msg.content;
       _controller.selection =
@@ -1264,6 +1267,114 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
 
+          // Inline group speaker picker (avoids pushing a PopupMenuRoute that dismisses the keyboard)
+          if (!isDirect && _editingMsg == null && _showAuthorMenu)
+            Material(
+              key: const Key('group_author_picker'),
+              color: Theme.of(context).colorScheme.surfaceContainerLow,
+              child: Container(
+                width: double.infinity,
+                decoration: BoxDecoration(
+                  border: Border(
+                    top: BorderSide(
+                      color:
+                          Theme.of(context).dividerColor.withValues(alpha: 0.35),
+                    ),
+                  ),
+                ),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  child: Row(
+                    children: [
+                      for (final option in [
+                        (
+                          isUser: true,
+                          id: null,
+                          name: tr(widget.lang, 'you'),
+                          avatarPath: null,
+                          colorHex: '#4F46E5',
+                          selected: _authorKind == 'user',
+                        ),
+                        ...groupMembers.map(
+                          (m) => (
+                            isUser: false,
+                            id: m.id,
+                            name: m.name,
+                            avatarPath: m.avatarPath,
+                            colorHex: m.bubbleColor,
+                            selected: _authorKind == 'character' &&
+                                _selectedGroupCharId == m.id,
+                          ),
+                        ),
+                      ])
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: InkWell(
+                            canRequestFocus: false,
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: () {
+                              setState(() {
+                                if (option.isUser) {
+                                  _authorKind = 'user';
+                                } else {
+                                  _authorKind = 'character';
+                                  _selectedGroupCharId = option.id;
+                                }
+                                _showAuthorMenu = false;
+                              });
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.fromLTRB(4, 4, 12, 4),
+                              decoration: BoxDecoration(
+                                color: option.selected
+                                    ? Theme.of(context)
+                                        .colorScheme
+                                        .primaryContainer
+                                    : Theme.of(context)
+                                        .colorScheme
+                                        .surfaceContainerHighest,
+                                borderRadius: BorderRadius.circular(999),
+                                border: option.selected
+                                    ? Border.all(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .primary,
+                                        width: 1.2,
+                                      )
+                                    : null,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  SmoothAvatar(
+                                    name: option.name,
+                                    avatarPath: option.avatarPath,
+                                    colorHex: option.colorHex,
+                                    radius: 13,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    option.name,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: option.selected
+                                          ? FontWeight.w600
+                                          : FontWeight.normal,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
           // Input bar
           SafeArea(
             top: false,
@@ -1323,6 +1434,7 @@ class _ChatScreenState extends State<ChatScreen> {
                               '${tr(widget.lang, 'switchSpeaker')}: $activeName',
                           child: InkWell(
                             key: const Key('author_selector_button'),
+                            canRequestFocus: false,
                             borderRadius: BorderRadius.circular(20),
                             onTap: () => setState(() {
                               _authorKind = _authorKind == 'user'
@@ -1334,54 +1446,25 @@ class _ChatScreenState extends State<ChatScreen> {
                         );
                       }
 
-                      return PopupMenuButton<String>(
-                        key: const Key('author_selector_button'),
-                        tooltip:
+                      return Tooltip(
+                        message:
                             '${tr(widget.lang, 'speakingAs')}: $activeName',
-                        onSelected: (value) {
-                          setState(() {
-                            if (value == 'user') {
-                              _authorKind = 'user';
-                            } else if (value.startsWith('char:')) {
-                              _authorKind = 'character';
-                              _selectedGroupCharId = value.substring(5);
+                        child: InkWell(
+                          key: const Key('author_selector_button'),
+                          canRequestFocus: false,
+                          borderRadius: BorderRadius.circular(20),
+                          onTap: () => setState(() {
+                            _showAuthorMenu = !_showAuthorMenu;
+                            if (_showAuthorMenu) {
+                              _showEmojiPicker = false;
                             }
-                          });
-                        },
-                        itemBuilder: (_) => [
-                          PopupMenuItem(
-                            value: 'user',
-                            child: Row(
-                              children: [
-                                SmoothAvatar(
-                                  name: tr(widget.lang, 'you'),
-                                  colorHex: '#4F46E5',
-                                  radius: 14,
-                                ),
-                                const SizedBox(width: 8),
-                                Text(tr(widget.lang, 'you')),
-                              ],
-                            ),
+                          }),
+                          child: speakerChip(
+                            _showAuthorMenu
+                                ? Icons.expand_less
+                                : Icons.expand_more,
                           ),
-                          ...groupMembers.map(
-                            (m) => PopupMenuItem(
-                              value: 'char:${m.id}',
-                              child: Row(
-                                children: [
-                                  SmoothAvatar(
-                                    name: m.name,
-                                    avatarPath: m.avatarPath,
-                                    colorHex: m.bubbleColor,
-                                    radius: 14,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(m.name),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                        child: speakerChip(Icons.expand_more),
+                        ),
                       );
                     }(),
                     const SizedBox(width: 8),
@@ -1391,8 +1474,11 @@ class _ChatScreenState extends State<ChatScreen> {
                       controller: _controller,
                       focusNode: _inputFocusNode,
                       onTap: () {
-                        if (_showEmojiPicker) {
-                          setState(() => _showEmojiPicker = false);
+                        if (_showEmojiPicker || _showAuthorMenu) {
+                          setState(() {
+                            _showEmojiPicker = false;
+                            _showAuthorMenu = false;
+                          });
                         }
                       },
                       onChanged: (val) {
@@ -1421,7 +1507,12 @@ class _ChatScreenState extends State<ChatScreen> {
                         ? Icons.keyboard_outlined
                         : Icons.emoji_emotions_outlined),
                     onPressed: () {
-                      setState(() => _showEmojiPicker = !_showEmojiPicker);
+                      setState(() {
+                        _showEmojiPicker = !_showEmojiPicker;
+                        if (_showEmojiPicker) {
+                          _showAuthorMenu = false;
+                        }
+                      });
                     },
                   ),
                   IconButton.filled(
