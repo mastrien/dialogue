@@ -1,6 +1,6 @@
 [package]
 name = "dialogue_core"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Shared Rust core for Dialogue (local-first chat simulator with LAN sync)"
 
